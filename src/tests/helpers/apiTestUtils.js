@@ -31,6 +31,17 @@ export const testUsers = {
     emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
   },
+  nutritionist: {
+    id: 12,
+    nama: 'Ahli Gizi Test',
+    email: 'nutritionist@example.com',
+    role: 'AHLI_GIZI',
+    avatarUrl: null,
+    isActive: true,
+    deletedAt: null,
+    emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  },
   inactive: {
     id: 99,
     nama: 'Inactive Test',
@@ -89,6 +100,7 @@ export const serviceMethodNames = {
     'getLatestGrowth',
     'getBmiChart',
     'getPercentile',
+    'getGrowthSummary',
   ],
   healthLog: [
     'createOrUpdateLog',
@@ -105,6 +117,9 @@ export const serviceMethodNames = {
     'reschedule',
     'cancel',
     'confirmPayment',
+    'getConsultationUserSummary',
+    'createFollowUp',
+    'getUserFollowUp',
   ],
   article: ['getArticles', 'getArticleById', 'getRelatedArticles'],
   admin: [
@@ -182,6 +197,7 @@ export const createApiTestContext = ({ users = {}, services = createServiceMocks
     [testUsers.user.id]: testUsers.user,
     [testUsers.admin.id]: testUsers.admin,
     [testUsers.inactive.id]: testUsers.inactive,
+    [testUsers.nutritionist.id]: testUsers.nutritionist,
     ...users,
   };
 
@@ -220,5 +236,6 @@ export const createApiTestContext = ({ users = {}, services = createServiceMocks
     userToken: createAccessToken(testUsers.user),
     adminToken: createAccessToken(testUsers.admin),
     inactiveToken: createAccessToken(testUsers.inactive),
+    nutritionistToken: createAccessToken(testUsers.nutritionist),
   };
 };

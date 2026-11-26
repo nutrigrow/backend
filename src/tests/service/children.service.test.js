@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const disclaimer = require('../../utils/screeningDisclaimer');
 let childrenService;
 
 const { prisma, aiService } = vi.hoisted(() => ({
@@ -31,6 +32,9 @@ const { prisma, aiService } = vi.hoisted(() => ({
       findUnique: vi.fn(),
     },
     bmi: {
+      findMany: vi.fn(),
+    },
+    logKesehatan: {
       findMany: vi.fn(),
     },
   },
@@ -72,8 +76,11 @@ const loadService = () => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   loadService();
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 describe('childrenService.createGrowthRecord', () => {
   it('API-P0-010 creates a growth record with AI prediction for the owner child', async () => {
@@ -102,7 +109,7 @@ describe('childrenService.createGrowthRecord', () => {
         beratBadan: 9.5,
         tanggalCatat: '2025-12-01',
       }),
-    ).resolves.toEqual(savedRecord);
+    ).resolves.toMatchObject(savedRecord);
 
     expect(aiService.predictStunting).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -183,7 +190,7 @@ describe('childrenService.createGrowthRecord', () => {
         beratBadan: 9.5,
         tanggalCatat: '2024-12-01',
       }),
-    ).resolves.toEqual(savedRecord);
+    ).resolves.toMatchObject(savedRecord);
   });
 
   it('API-P0-010 rejects duplicate measurement date for the same child', async () => {
@@ -218,6 +225,103 @@ describe('childrenService.getLatestGrowth', () => {
       message: 'Belum ada data pertumbuhan anak. Silakan input data pertama!',
       data: null,
     });
+  });
+});
+
+describe('screening safety and disclaimer', () => {
+  const measurement = { tinggiBadan: 75, beratBadan: 9.5, tanggalCatat: '2025-12-01' };
+
+  it.each([null, 158])('passes the stored mother height (%j) to inference and exposes fallback metadata', async (height) => {
+    prisma.balita.findUnique.mockResolvedValue(child);
+    prisma.user.findUnique.mockResolvedValue({ tinggiBadanIbu: height });
+    aiService.predictStunting.mockResolvedValue({
+      risk_label: 'Pola Pertumbuhan Optimal', risk_level: 'NORMAL', confidence: 0.92,
+      momHeightFallbackUsed: height === null,
+    });
+    prisma.rekamPertumbuhan.create.mockResolvedValue({ id: 101 });
+
+    const result = await childrenService.createGrowthRecord(1, 7, measurement);
+    expect(aiService.predictStunting).toHaveBeenCalledWith(expect.objectContaining({ tinggiBadanIbu: height }));
+    expect(result).toMatchObject({ id: 101, momHeightFallbackUsed: height === null, disclaimer });
+    expect(prisma.rekamPertumbuhan.create.mock.calls[0][0].data).not.toHaveProperty('disclaimer');
+  });
+
+  it('saves a measurement without a normal assessment when inference fails', async () => {
+    prisma.balita.findUnique.mockResolvedValue(child);
+    prisma.user.findUnique.mockResolvedValue({ tinggiBadanIbu: null });
+    aiService.predictStunting.mockRejectedValue(new Error('runtime unavailable'));
+    prisma.rekamPertumbuhan.create.mockImplementation(async ({ data }) => ({ id: 101, ...data }));
+
+    const result = await childrenService.createGrowthRecord(1, 7, measurement);
+    expect(result).toMatchObject({
+      id: 101, risikoStuntingMl: null, mlConfidence: null, statusGizi: null,
+      momHeightFallbackUsed: null, disclaimer,
+    });
+  });
+
+  it('clears the previous assessment when inference fails after editing measurements', async () => {
+    prisma.rekamPertumbuhan.findUnique.mockResolvedValue({
+      id: 101, balitaId: 1, risikoStuntingMl: 'Pola Pertumbuhan Optimal',
+      mlConfidence: 92, statusGizi: 'NORMAL', balita: { ...child, user: { tinggiBadanIbu: 158 } },
+    });
+    aiService.predictStunting.mockRejectedValue(new Error('runtime unavailable'));
+    prisma.rekamPertumbuhan.update.mockImplementation(async ({ data }) => ({ id: 101, ...data }));
+
+    const result = await childrenService.updateGrowthRecord(101, 7, measurement);
+    expect(result).toMatchObject({ risikoStuntingMl: null, mlConfidence: null, statusGizi: null, disclaimer });
+    expect(prisma.rekamPertumbuhan.update.mock.calls[0][0].data).toMatchObject({
+      risikoStuntingMl: null, mlConfidence: null, statusGizi: null,
+    });
+  });
+
+  it('returns fresh fallback metadata after a successful update', async () => {
+    prisma.rekamPertumbuhan.findUnique.mockResolvedValue({
+      id: 101, balitaId: 1, balita: { ...child, user: { tinggiBadanIbu: null } },
+    });
+    aiService.predictStunting.mockResolvedValue({
+      risk_label: 'Keyword Warning Terdeteksi', risk_level: 'WARNING', confidence: 0.55,
+      momHeightFallbackUsed: true,
+    });
+    prisma.rekamPertumbuhan.update.mockImplementation(async ({ data }) => ({ id: 101, ...data }));
+    const result = await childrenService.updateGrowthRecord(101, 7, measurement);
+    expect(result).toMatchObject({
+      risikoStuntingMl: 'Keyword Warning Terdeteksi', mlConfidence: expect.closeTo(55),
+      momHeightFallbackUsed: true, disclaimer,
+    });
+  });
+
+  it('includes the disclaimer in the latest stored assessment', async () => {
+    prisma.balita.findUnique.mockResolvedValue(child);
+    prisma.rekamPertumbuhan.findFirst.mockResolvedValue({ risikoStuntingMl: 'Pola Pertumbuhan Optimal' });
+    const result = await childrenService.getLatestGrowth(1, 7);
+    expect(result.data.disclaimer).toBe(disclaimer);
+  });
+
+  it.each([
+    [null, null], ['unexpected label', null],
+    ['Pola Pertumbuhan Optimal', 'NORMAL'], ['Normal', 'NORMAL'],
+    ['Keyword Warning Terdeteksi', 'WARNING'], ['Indikator Melambat Signifikan', 'HIGH_ALERT'],
+  ])('summarizes assessment %j as %j without inventing normal results', async (label, risk) => {
+    prisma.balita.findUnique.mockResolvedValue(child);
+    prisma.rekamPertumbuhan.findMany.mockResolvedValue([{
+      ...measurement, tanggalCatat: new Date(measurement.tanggalCatat),
+      risikoStuntingMl: label, zScoreTbU: null, zScoreBbU: null,
+    }]);
+    prisma.logKesehatan.findMany.mockResolvedValue([]);
+    const result = await childrenService.getGrowthSummary(1, 7);
+    expect(result.ai_assessment.risk_level).toBe(risk);
+    if (risk === null) expect(result.ai_assessment.risk_label).toBe('Penilaian AI belum tersedia');
+    expect(result.disclaimer).toBe(disclaimer);
+  });
+
+  it('returns an unassessed summary and disclaimer when no measurements exist', async () => {
+    prisma.balita.findUnique.mockResolvedValue(child);
+    prisma.rekamPertumbuhan.findMany.mockResolvedValue([]);
+    prisma.logKesehatan.findMany.mockResolvedValue([]);
+    const result = await childrenService.getGrowthSummary(1, 7);
+    expect(result.ai_assessment.risk_level).toBeNull();
+    expect(result.child_info.latest_anthropometry).toBeNull();
+    expect(result.disclaimer).toContain('bukan diagnosis medis');
   });
 });
 

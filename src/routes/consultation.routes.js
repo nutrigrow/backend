@@ -3,6 +3,8 @@ const router = express.Router();
 const consultationController = require("../controllers/consultation.controller");
 const { authenticate } = require("../middlewares/auth.middleware");
 const { authorize } = require("../middlewares/role.middleware");
+const validate = require("../middlewares/validate.middleware");
+const { consultationIdSchema, createFollowUpSchema } = require("../validators/consultation.validator");
 
 router.use(authenticate);
 
@@ -17,11 +19,13 @@ router.patch("/:id/confirm-payment", consultationController.confirmPayment);
 router.get(
   "/nutritionist/consultations/:consultationId/user-summary",
   authorize("AHLI_GIZI"),
+  validate(consultationIdSchema),
   consultationController.getConsultationUserSummary
 );
 router.post(
   "/nutritionist/consultations/:consultationId/follow-up",
   authorize("AHLI_GIZI"),
+  validate(createFollowUpSchema),
   consultationController.createFollowUp
 );
 
@@ -29,6 +33,7 @@ router.post(
 router.get(
   "/user/consultations/:consultationId/follow-up",
   authorize("USER"),
+  validate(consultationIdSchema),
   consultationController.getUserFollowUp
 );
 

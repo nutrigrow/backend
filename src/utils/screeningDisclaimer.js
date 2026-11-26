@@ -1,0 +1,1 @@
+module.exports = 'Hasil AI adalah skrining awal, bukan diagnosis medis dan bukan pengganti pemeriksaan tenaga kesehatan. Konsultasikan kondisi tumbuh kembang anak dengan ahli gizi melalui Tele-Nutritionist.';

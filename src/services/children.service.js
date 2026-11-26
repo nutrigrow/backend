@@ -1,6 +1,7 @@
 const prisma = require("../config/database");
 const ApiError = require("../utils/ApiError");
 const aiService = require("./ai.service");
+const disclaimer = require("../utils/screeningDisclaimer");
 
 // ============================================
 // PERCENTILE HELPERS
@@ -389,11 +390,11 @@ const createGrowthRecord = async (balitaId, userId, body) => {
       tanggalCatat: date,
       risikoStuntingMl: aiResult?.risk_label ?? null,
       mlConfidence: aiResult ? aiResult.confidence * 100 : null,
-      statusGizi: aiResult?.risk_level === "HIGH_ALERT" ? "STUNTED" : aiResult?.risk_level === "WARNING" ? "WASTED" : "NORMAL",
+      statusGizi: !aiResult ? null : aiResult.risk_level === "HIGH_ALERT" ? "STUNTED" : aiResult.risk_level === "WARNING" ? "WASTED" : "NORMAL",
     },
   });
 
-  return record;
+  return { ...record, momHeightFallbackUsed: aiResult?.momHeightFallbackUsed ?? null, disclaimer };
 };
 
 const updateGrowthRecord = async (recordId, userId, body) => {
@@ -430,9 +431,11 @@ const updateGrowthRecord = async (recordId, userId, body) => {
   const tb = parseFloat(tinggiBadan);
   const bb = parseFloat(beratBadan);
 
-  let aiResult = record.risikoStuntingMl;
-  let confidence = record.mlConfidence;
-  let statusGizi = record.statusGizi;
+  // Predictions belong to the new measurement; never reuse an older assessment on failure.
+  let aiResult = null;
+  let confidence = null;
+  let statusGizi = null;
+  let momHeightFallbackUsed = null;
 
   try {
     const ageDays = calcAgeDays(record.balita.tanggalLahir, date);
@@ -445,12 +448,13 @@ const updateGrowthRecord = async (recordId, userId, body) => {
     });
     aiResult = prediction.risk_label;
     confidence = prediction.confidence * 100;
+    momHeightFallbackUsed = prediction.momHeightFallbackUsed;
     statusGizi = prediction.risk_level === "HIGH_ALERT" ? "STUNTED" : prediction.risk_level === "WARNING" ? "WASTED" : "NORMAL";
   } catch (error) {
     console.error("AI Prediction failed during update:", error);
   }
 
-  return prisma.rekamPertumbuhan.update({
+  const updatedRecord = await prisma.rekamPertumbuhan.update({
     where: { id: recordId },
     data: {
       tinggiBadan: tb,
@@ -461,6 +465,7 @@ const updateGrowthRecord = async (recordId, userId, body) => {
       statusGizi,
     },
   });
+  return { ...updatedRecord, momHeightFallbackUsed, disclaimer };
 };
 
 const deleteGrowthRecord = async (recordId, userId) => {
@@ -502,7 +507,7 @@ const getLatestGrowth = async (balitaId, userId) => {
     return { message: "Belum ada data pertumbuhan anak. Silakan input data pertama!", data: null };
   }
 
-  return { message: "Berhasil", data: latest };
+  return { message: "Berhasil", data: { ...latest, disclaimer } };
 };
 
 // ============================================
@@ -536,11 +541,18 @@ const getGrowthSummary = async (balitaId, userId) => {
 
   const keywordWarnings = await generateKeywordWarnings(records, balita);
 
-  const riskLevel = latestRecord?.risikoStuntingMl === "Indikator Melambat Signifikan"
-    ? "HIGH_ALERT"
-    : latestRecord?.risikoStuntingMl === "Keyword Warning Terdeteksi"
-    ? "WARNING"
-    : "NORMAL";
+  const riskLevels = {
+    "Indikator Melambat Signifikan": "HIGH_ALERT",
+    "Keyword Warning Terdeteksi": "WARNING",
+    "Pola Pertumbuhan Optimal": "NORMAL",
+    HIGH_ALERT: "HIGH_ALERT",
+    WARNING: "WARNING",
+    NORMAL: "NORMAL",
+    Normal: "NORMAL",
+  };
+  const riskLevel = Object.hasOwn(riskLevels, latestRecord?.risikoStuntingMl)
+    ? riskLevels[latestRecord.risikoStuntingMl]
+    : null;
 
   const recentLogs = await prisma.logKesehatan.findMany({
     where: { userId, tanggalCatat: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
@@ -579,7 +591,7 @@ const getGrowthSummary = async (balitaId, userId) => {
     },
     ai_assessment: {
       risk_level: riskLevel,
-      risk_label: mapRiskToLabel(riskLevel),
+      risk_label: riskLevel ? mapRiskToLabel(riskLevel) : "Penilaian AI belum tersedia",
       z_score_height_for_age: latestRecord?.zScoreTbU ?? null,
       z_score_weight_for_age: latestRecord?.zScoreBbU ?? null,
       keyword_warnings: keywordWarnings,
@@ -588,7 +600,7 @@ const getGrowthSummary = async (balitaId, userId) => {
       avg_daily_fluid_glasses: avgFluid,
       mpasi_compliance: mpasiCompliance,
     },
-    disclaimer: "AI adalah alat skrining awal dan bukan pengganti diagnosis medis profesional. Konsultasikan kondisi tumbuh kembang anak dengan ahli gizi melalui Tele-Nutritionist.",
+    disclaimer,
   };
 };
 

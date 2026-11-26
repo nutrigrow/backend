@@ -1,7 +1,7 @@
 const catchAsync = require("../utils/catchAsync");
 const { success, created } = require("../utils/responseHelper");
 const consultationService = require("../services/consultation.service");
-const childrenService = require("../services/children.service");
+
 
 /**
  * @desc    Get availability for a specialist
@@ -93,7 +93,7 @@ const confirmPayment = catchAsync(async (req, res) => {
 
 /**
  * @desc    Get consultation user summary (for nutritionist)
- * @route   GET /api/v1/nutritionist/consultations/:consultationId/user-summary
+ * @route   GET /api/consultations/nutritionist/consultations/:consultationId/user-summary
  * @access  Private (AHLI_GIZI only)
  */
 const getConsultationUserSummary = catchAsync(async (req, res) => {
@@ -105,25 +105,26 @@ const getConsultationUserSummary = catchAsync(async (req, res) => {
 });
 
 /**
- * @desc    Create follow-up note (for nutritionist)
- * @route   POST /api/v1/nutritionist/consultations/:consultationId/follow-up
+ * @desc    Create or correct a follow-up note (for assigned nutritionist)
+ * @route   POST /api/consultations/nutritionist/consultations/:consultationId/follow-up
  * @access  Private (AHLI_GIZI only)
  */
 const createFollowUp = catchAsync(async (req, res) => {
   const result = await consultationService.createFollowUp(req.params.consultationId, req.user.id, req.body);
   created(res, {
-    message: "Catatan follow-up berhasil disimpan dan dikirimkan ke pengguna.",
+    message: "Catatan follow-up berhasil disimpan.",
     data: {
       follow_up_id: String(result.id),
       consultation_id: req.params.consultationId,
       created_at: result.createdAt,
+      updated_at: result.updatedAt,
     },
   });
 });
 
 /**
  * @desc    Get follow-up result (for user/pasien)
- * @route   GET /api/v1/user/consultations/:consultationId/follow-up
+ * @route   GET /api/consultations/user/consultations/:consultationId/follow-up
  * @access  Private (USER only)
  */
 const getUserFollowUp = catchAsync(async (req, res) => {

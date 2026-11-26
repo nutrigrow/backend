@@ -2,6 +2,18 @@ const prisma = require("../config/database");
 const ApiError = require("../utils/ApiError");
 const midtransClient = require('midtrans-client');
 const childrenService = require("./children.service");
+const { consultationAccessSchema, createFollowUpSchema } = require("../validators/consultation.validator");
+
+const validateInput = (schema, input) => {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    throw ApiError.badRequest("Validasi gagal", result.error.issues.map((issue) => ({
+      field: issue.path.join("."),
+      message: issue.message,
+    })));
+  }
+  return result.data;
+};
 
 const MIDTRANS_SERVER_KEY = process.env.MIDTRANS_SERVER_KEY || '';
 const MIDTRANS_CLIENT_KEY = process.env.MIDTRANS_CLIENT_KEY || '';
@@ -310,8 +322,9 @@ const confirmPayment = async (konsultasiId, userId) => {
  * Get consultation user summary — called by nutritionist before session.
  */
 const getConsultationUserSummary = async (consultationId, userId) => {
+  const ids = validateInput(consultationAccessSchema, { consultationId, userId });
   const konsultasi = await prisma.konsultasi.findUnique({
-    where: { id: Number(consultationId) },
+    where: { id: ids.consultationId },
     include: {
       user: { select: { id: true, nama: true } },
       ahliGizi: { include: { user: { select: { id: true, nama: true } } } },
@@ -319,7 +332,7 @@ const getConsultationUserSummary = async (consultationId, userId) => {
   });
 
   if (!konsultasi) throw ApiError.notFound("Konsultasi tidak ditemukan");
-  if (konsultasi.ahliGizi.user.id !== userId) throw ApiError.forbidden("Anda tidak memiliki akses ke konsultasi ini");
+  if (konsultasi.ahliGizi.user.id !== ids.userId) throw ApiError.forbidden("Anda tidak memiliki akses ke konsultasi ini");
 
   const balita = await prisma.balita.findFirst({
     where: { userId: konsultasi.userId },
@@ -344,32 +357,31 @@ const getConsultationUserSummary = async (consultationId, userId) => {
     },
     ai_assessment: summary.ai_assessment,
     recent_health_logs: summary.recent_health_logs,
+    disclaimer: summary.disclaimer,
   };
 };
 
 /**
- * Create follow-up note — called by nutritionist after session.
+ * Create or correct the consultation's follow-up note after the session.
  */
 const createFollowUp = async (consultationId, userId, body) => {
-  const { nutrition_status_evaluation, dietary_recommendations, next_evaluation_date, special_notes } = body;
+  const ids = validateInput(consultationAccessSchema, { consultationId, userId });
+  const { nutrition_status_evaluation, dietary_recommendations, next_evaluation_date, special_notes } =
+    validateInput(createFollowUpSchema.body, body);
 
   const konsultasi = await prisma.konsultasi.findUnique({
-    where: { id: Number(consultationId) },
+    where: { id: ids.consultationId },
     include: {
       ahliGizi: { include: { user: { select: { id: true, nama: true } } } },
     },
   });
 
   if (!konsultasi) throw ApiError.notFound("Konsultasi tidak ditemukan");
-  if (konsultasi.ahliGizi.user.id !== userId) throw ApiError.forbidden("Anda tidak memiliki akses ke konsultasi ini");
+  if (konsultasi.ahliGizi.user.id !== ids.userId) throw ApiError.forbidden("Anda tidak memiliki akses ke konsultasi ini");
   if (konsultasi.status !== "DONE") throw ApiError.badRequest("Follow-up hanya dapat dibuat setelah sesi konsultasi selesai");
 
-  if (!nutrition_status_evaluation || !dietary_recommendations || !next_evaluation_date) {
-    throw ApiError.badRequest("Field nutrition_status_evaluation, dietary_recommendations, dan next_evaluation_date wajib diisi");
-  }
-
   const followUp = await prisma.followUp.upsert({
-    where: { konsultasiId: Number(consultationId) },
+    where: { konsultasiId: ids.consultationId },
     update: {
       nutritionStatusEvaluation: nutrition_status_evaluation,
       dietaryRecommendations: dietary_recommendations,
@@ -377,7 +389,7 @@ const createFollowUp = async (consultationId, userId, body) => {
       specialNotes: special_notes || null,
     },
     create: {
-      konsultasiId: Number(consultationId),
+      konsultasiId: ids.consultationId,
       nutritionStatusEvaluation: nutrition_status_evaluation,
       dietaryRecommendations: dietary_recommendations,
       nextEvaluationDate: new Date(next_evaluation_date),
@@ -392,8 +404,9 @@ const createFollowUp = async (consultationId, userId, body) => {
  * Get follow-up result — called by user/pasien.
  */
 const getUserFollowUp = async (consultationId, userId) => {
+  const ids = validateInput(consultationAccessSchema, { consultationId, userId });
   const konsultasi = await prisma.konsultasi.findUnique({
-    where: { id: Number(consultationId) },
+    where: { id: ids.consultationId },
     include: {
       followUp: true,
       ahliGizi: { select: { gelar: true, user: { select: { nama: true } } } },
@@ -401,7 +414,7 @@ const getUserFollowUp = async (consultationId, userId) => {
   });
 
   if (!konsultasi) throw ApiError.notFound("Konsultasi tidak ditemukan");
-  if (konsultasi.userId !== userId) throw ApiError.forbidden("Anda tidak memiliki akses ke konsultasi ini");
+  if (konsultasi.userId !== ids.userId) throw ApiError.forbidden("Anda tidak memiliki akses ke konsultasi ini");
 
   if (!konsultasi.followUp) {
     throw ApiError.notFound("Belum ada catatan follow-up untuk konsultasi ini");
@@ -416,6 +429,7 @@ const getUserFollowUp = async (consultationId, userId) => {
     consultation_id: String(konsultasi.id),
     nutritionist_name: nutritionistName,
     consultation_date: konsultasi.jadwalSesi.toISOString().slice(0, 10),
+    updated_at: konsultasi.followUp.updatedAt,
     evaluation_summary: {
       status_label: konsultasi.followUp.nutritionStatusEvaluation,
       recommendations: konsultasi.followUp.dietaryRecommendations,

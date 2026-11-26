@@ -1,97 +1,107 @@
 const ort = require('onnxruntime-node');
 const path = require('path');
 const scaler = require('../utils/scaler-utils');
+const disclaimer = require('../utils/screeningDisclaimer');
 
 const MODEL_PATH = path.join(__dirname, '..', 'assets', 'models', 'nutrigrow_stunting.onnx');
 const FALLBACK_MOM_HEIGHT = 151.5;
 
-let session = null;
+let sessionPromise = null;
 
-/**
- * Loads the ONNX session once (lazy singleton).
- */
-const getSession = async () => {
-  if (!session) {
-    try {
-      session = await ort.InferenceSession.create(MODEL_PATH);
-    } catch (err) {
+// Cache the in-flight initialization too, so concurrent predictions share one session.
+const getSession = () => {
+  if (!sessionPromise) {
+    sessionPromise = ort.InferenceSession.create(MODEL_PATH).catch((err) => {
+      sessionPromise = null;
       console.error('Failed to load ONNX model:', err);
       throw new Error('AI Model initialization failed');
-    }
+    });
   }
-  return session;
+  return sessionPromise;
+};
+
+const readNumber = (value, field, allowZero = false) => {
+  if (
+    !['number', 'string'].includes(typeof value) ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    throw new Error(`${field} harus berupa angka yang valid`);
+  }
+  const number = Number(value);
+  if (!Number.isFinite(number) || (allowZero ? number < 0 : number <= 0)) {
+    throw new Error(`${field} harus berupa angka ${allowZero ? 'non-negatif' : 'positif'} yang valid`);
+  }
+  return number;
 };
 
 /**
- * Service to handle AI model predictions using ONNX Runtime.
- * No longer requires Python environment.
- * 
- * @param {Object} data - Input growth data
- * @returns {Promise<Object>} - Standardized prediction result
+ * Runs the trained Random Forest as an early-screening aid, not a diagnosis.
+ * Features: age, sex (male=0/female=1), child height/weight, mother height.
  */
 const predictStunting = async (data) => {
   try {
-    const sess = await getSession();
-
-    // Prepare input: [umur_bulan, jenis_kelamin, tinggi_badan_anak_cm, berat_badan_anak_kg, tinggi_badan_ibu_cm]
+    if (!data || !['LAKI_LAKI', 'PEREMPUAN'].includes(data.jenisKelamin)) {
+      throw new Error('jenisKelamin tidak valid');
+    }
+    const momHeightFallbackUsed = data.tinggiBadanIbu == null ||
+      (typeof data.tinggiBadanIbu === 'string' && data.tinggiBadanIbu.trim() === '');
     const features = [
-      Number(data.umurBulan) || 0,
+      readNumber(data.umurBulan, 'umurBulan', true),
       data.jenisKelamin === 'LAKI_LAKI' ? 0 : 1,
-      Number(data.tinggiBadan) || 0,
-      Number(data.beratBadan) || 0,
-      Number(data.tinggiBadanIbu) || FALLBACK_MOM_HEIGHT
+      readNumber(data.tinggiBadan, 'tinggiBadan'),
+      readNumber(data.beratBadan, 'beratBadan'),
+      momHeightFallbackUsed ? FALLBACK_MOM_HEIGHT : readNumber(data.tinggiBadanIbu, 'tinggiBadanIbu'),
     ];
-
-    // Normalize
     const scaledFeatures = scaler.transform(features);
+    if (scaledFeatures.length !== 5 || !Array.from(scaledFeatures).every(Number.isFinite)) {
+      throw new Error('Hasil normalisasi fitur tidak valid');
+    }
 
-    // Run inference
-    // initial_type was named 'float_input' in the conversion script
-    const feeds = { float_input: new ort.Tensor('float32', scaledFeatures, [1, 5]) };
-    const results = await sess.run(feeds);
+    const sess = await getSession();
+    const results = await sess.run({
+      float_input: new ort.Tensor('float32', scaledFeatures, [1, 5]),
+    });
+    const labels = results?.label?.data;
+    const probabilities = results?.probabilities?.data;
+    const prediction = Number(labels?.[0]);
+    const probNormal = probabilities?.[0];
+    const probStunting = probabilities?.[1];
+    if (
+      labels?.length !== 1 || !['number', 'bigint'].includes(typeof labels?.[0]) ||
+      ![0, 1].includes(prediction) || probabilities?.length !== 2 ||
+      ![probNormal, probStunting].every((p) => Number.isFinite(p) && p >= 0 && p <= 1) ||
+      Math.abs(probNormal + probStunting - 1) > 1e-5
+    ) {
+      throw new Error('Output probabilitas model tidak valid');
+    }
 
-    // Results in skl2onnx usually have:
-    // output_label: Int64 tensor [1]
-    // output_probability: sequence of map/array
-    
-    const prediction = Number(results.label.data[0]);
-    const probabilities = results.probabilities.data; 
-    
-    // With zipmap: False, probabilities is a flat Float32Array [prob_class_0, prob_class_1]
-    const probNormal = Number(probabilities[0]);
-    const probStunting = Number(probabilities[1]);
-
-    const confidence = prediction === 1 ? probStunting : probNormal;
-    const isMomHeightFallback = !data.tinggiBadanIbu;
-
-    let riskLevel = "NORMAL";
-    let riskLabel = "Pola Pertumbuhan Optimal";
-
-    if (probStunting >= 0.7) {
-      riskLevel = "HIGH_ALERT";
-      riskLabel = "Indikator Melambat Signifikan";
-    } else if (probStunting >= 0.4) {
-      riskLevel = "WARNING";
-      riskLabel = "Keyword Warning Terdeteksi";
+    // Compare at the model's float32 precision, including exact 0.40/0.70 boundaries.
+    const riskProbability = Math.fround(probStunting);
+    let riskLevel = 'NORMAL';
+    let riskLabel = 'Pola Pertumbuhan Optimal';
+    if (riskProbability >= Math.fround(0.7)) {
+      riskLevel = 'HIGH_ALERT';
+      riskLabel = 'Indikator Melambat Signifikan';
+    } else if (riskProbability >= Math.fround(0.4)) {
+      riskLevel = 'WARNING';
+      riskLabel = 'Keyword Warning Terdeteksi';
     }
 
     return {
-      prediction: prediction, // 0 for Normal, 1 for Stunting
-      risk_level: riskLevel, // NORMAL, WARNING, HIGH_ALERT
-      risk_label: riskLabel, // Pola Pertumbuhan Optimal / Keyword Warning Terdeteksi / Indikator Melambat Signifikan
-      confidence: Number(confidence),
-      momHeightFallbackUsed: isMomHeightFallback,
-      probabilities: {
-        normal: Number(probNormal),
-        stunting: Number(probStunting)
-      },
+      prediction,
+      risk_level: riskLevel,
+      risk_label: riskLabel,
+      confidence: prediction === 1 ? probStunting : probNormal,
+      momHeightFallbackUsed,
+      probabilities: { normal: probNormal, stunting: probStunting },
       features_used: {
         age_months: features[0],
         sex: features[1],
         height_cm: features[2],
         weight_kg: features[3],
-        mom_height_cm: features[4]
-      }
+        mom_height_cm: features[4],
+      },
+      disclaimer,
     };
   } catch (err) {
     console.error('AI Prediction execution error:', err);
@@ -99,6 +109,4 @@ const predictStunting = async (data) => {
   }
 };
 
-module.exports = {
-  predictStunting,
-};
+module.exports = { predictStunting };

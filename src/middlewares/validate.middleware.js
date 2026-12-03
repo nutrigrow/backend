@@ -61,7 +61,13 @@ const validate = (schema) => {
           })),
         );
       } else {
-        req.query = result.data;
+        // In Express 5, req.query is a prototype getter-only property; define own property so downstream receives validated data
+        Object.defineProperty(req, "query", {
+          value: result.data,
+          configurable: true,
+          enumerable: true,
+          writable: true,
+        });
       }
     }
 

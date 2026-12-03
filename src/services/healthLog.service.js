@@ -442,21 +442,33 @@ const getNotifications = async (userId) => {
   if (allBalita.length > 0) {
     const balitaIds = allBalita.map((b) => b.id);
 
-    // Find the latest rekam_pertumbuhan for each balita
-    const latestRecords = await Promise.all(
-      balitaIds.map((balitaId) =>
-        prisma.rekamPertumbuhan.findFirst({
-          where: { balitaId },
-          orderBy: { tanggalCatat: "desc" },
-          select: { tanggalCatat: true },
-        }),
-      ),
-    );
-
-    // Trigger the notification if at least one balita is stale (or has no record)
-    const hasStaleGrowth = latestRecords.some(
-      (record) => record === null || record.tanggalCatat < twentyEightDaysAgo,
-    );
+    // Fetch latest measurement per child in 1 query (avoids N+1)
+    let hasStaleGrowth = false;
+    if (typeof prisma.rekamPertumbuhan.groupBy === "function") {
+      const grouped = await prisma.rekamPertumbuhan.groupBy({
+        by: ["balitaId"],
+        where: { balitaId: { in: balitaIds } },
+        _max: { tanggalCatat: true },
+      });
+      const latestMap = new Map(grouped.map((g) => [g.balitaId, g._max.tanggalCatat]));
+      hasStaleGrowth = balitaIds.some((id) => {
+        const latest = latestMap.get(id);
+        return !latest || latest < twentyEightDaysAgo;
+      });
+    } else {
+      const latestRecords = await Promise.all(
+        balitaIds.map((balitaId) =>
+          prisma.rekamPertumbuhan.findFirst({
+            where: { balitaId },
+            orderBy: { tanggalCatat: "desc" },
+            select: { tanggalCatat: true },
+          }),
+        ),
+      );
+      hasStaleGrowth = latestRecords.some(
+        (record) => record === null || record.tanggalCatat < twentyEightDaysAgo,
+      );
+    }
 
     if (hasStaleGrowth) {
       notifications.push({

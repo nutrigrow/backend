@@ -10,7 +10,6 @@ const {
   registerSchema,
   loginSchema,
   verifyEmailSchema,
-  resendVerificationSchema,
   refreshTokenSchema,
   forgotPasswordSchema,
   resetPasswordSchema,

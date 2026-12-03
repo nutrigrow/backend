@@ -341,7 +341,10 @@ const recordArticleRead = async (userId, artikelId) => {
     },
   });
 
-  const parsedArticleId = parseInt(artikelId, 10);
+  const parsedArticleId = Number.parseInt(artikelId, 10);
+  if (!Number.isInteger(parsedArticleId) || parsedArticleId <= 0) {
+    throw ApiError.badRequest('ID artikel tidak valid');
+  }
 
   // Catat riwayat baca artikel (idempotent via unique constraint)
   try {
@@ -381,8 +384,12 @@ const redeemReward = async (userId, rewardId) => {
     throw ApiError.badRequest('Reward tidak valid atau tidak tersedia');
   }
 
-  // Gunakan database transaction untuk atomic validation & balance deduction
+  // Gunakan database transaction + row lock untuk atomic validation & balance deduction
   const result = await prisma.$transaction(async (tx) => {
+    if (typeof tx.$executeRaw === 'function') {
+      await tx.$executeRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    }
+
     const userLedger = await tx.poinTransaksi.findMany({
       where: { userId },
       select: { poin: true },

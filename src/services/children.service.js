@@ -2,6 +2,7 @@ const prisma = require("../config/database");
 const ApiError = require("../utils/ApiError");
 const aiService = require("./ai.service");
 const rewardService = require("./reward.service");
+const disclaimer = require("../utils/screeningDisclaimer");
 
 // ============================================
 // PERCENTILE HELPERS
@@ -197,17 +198,6 @@ const generateKeywordWarnings = async (records, balita) => {
   const recentRecords = sortedRecords.slice(-6);
 
   for (const rec of recentRecords) {
-    const ageDays = calcAgeDays(balita.tanggalLahir, rec.tanggalCatat);
-    let whoRow;
-    if (isLaki) {
-      whoRow = await prisma.pertumbuhanLakiLaki.findUnique({ where: { day: ageDays } });
-    } else {
-      whoRow = await prisma.pertumbuhanPerempuan.findUnique({ where: { day: ageDays } });
-    }
-    if (!whoRow || whoRow.p50_height === null) {
-      whoRow = getApproximatedWhoRow(ageDays, isLaki);
-    }
-
     if (rec.zScoreTbU !== null && rec.zScoreTbU < 0 && rec.zScoreTbU >= ZSCORE_WARNING_LOWER) {
       warnings.add("Evaluasi Ambang Pertambahan Tinggi");
     }
@@ -414,7 +404,13 @@ const createGrowthRecord = async (balitaId, userId, body) => {
       tanggalCatat: date,
       risikoStuntingMl: aiResult?.risk_label ?? null,
       mlConfidence: aiResult ? aiResult.confidence * 100 : null,
-      statusGizi: aiResult?.risk_level === "HIGH_ALERT" ? "STUNTED" : aiResult?.risk_level === "WARNING" ? "WASTED" : "NORMAL",
+      statusGizi: !aiResult
+        ? null
+        : aiResult.risk_level === "HIGH_ALERT"
+          ? "STUNTED"
+          : aiResult.risk_level === "WARNING"
+            ? "WASTED"
+            : "NORMAL",
     },
   });
 
@@ -430,7 +426,7 @@ const createGrowthRecord = async (balitaId, userId, body) => {
     console.error("Failed to award points for growth record:", err);
   }
 
-  return record;
+  return { ...record, momHeightFallbackUsed: aiResult?.momHeightFallbackUsed ?? null, disclaimer };
 };
 
 const updateGrowthRecord = async (recordId, userId, body) => {
@@ -467,9 +463,11 @@ const updateGrowthRecord = async (recordId, userId, body) => {
   const tb = parseFloat(tinggiBadan);
   const bb = parseFloat(beratBadan);
 
-  let aiResult = record.risikoStuntingMl;
-  let confidence = record.mlConfidence;
-  let statusGizi = record.statusGizi;
+  // Predictions belong to the new measurement; never reuse an older assessment on failure.
+  let aiResult = null;
+  let confidence = null;
+  let statusGizi = null;
+  let momHeightFallbackUsed = null;
 
   try {
     const ageDays = calcAgeDays(record.balita.tanggalLahir, date);
@@ -482,12 +480,13 @@ const updateGrowthRecord = async (recordId, userId, body) => {
     });
     aiResult = prediction.risk_label;
     confidence = prediction.confidence * 100;
+    momHeightFallbackUsed = prediction.momHeightFallbackUsed;
     statusGizi = prediction.risk_level === "HIGH_ALERT" ? "STUNTED" : prediction.risk_level === "WARNING" ? "WASTED" : "NORMAL";
   } catch (error) {
     console.error("AI Prediction failed during update:", error);
   }
 
-  return prisma.rekamPertumbuhan.update({
+  const updatedRecord = await prisma.rekamPertumbuhan.update({
     where: { id: recordId },
     data: {
       tinggiBadan: tb,
@@ -498,6 +497,7 @@ const updateGrowthRecord = async (recordId, userId, body) => {
       statusGizi,
     },
   });
+  return { ...updatedRecord, momHeightFallbackUsed, disclaimer };
 };
 
 const deleteGrowthRecord = async (recordId, userId) => {
@@ -539,7 +539,7 @@ const getLatestGrowth = async (balitaId, userId) => {
     return { message: "Belum ada data pertumbuhan anak. Silakan input data pertama!", data: null };
   }
 
-  return { message: "Berhasil", data: latest };
+  return { message: "Berhasil", data: { ...latest, disclaimer } };
 };
 
 // ============================================
@@ -573,11 +573,18 @@ const getGrowthSummary = async (balitaId, userId) => {
 
   const keywordWarnings = await generateKeywordWarnings(records, balita);
 
-  const riskLevel = latestRecord?.risikoStuntingMl === "Indikator Melambat Signifikan"
-    ? "HIGH_ALERT"
-    : latestRecord?.risikoStuntingMl === "Keyword Warning Terdeteksi"
-    ? "WARNING"
-    : "NORMAL";
+  const riskLevels = {
+    "Indikator Melambat Signifikan": "HIGH_ALERT",
+    "Keyword Warning Terdeteksi": "WARNING",
+    "Pola Pertumbuhan Optimal": "NORMAL",
+    HIGH_ALERT: "HIGH_ALERT",
+    WARNING: "WARNING",
+    NORMAL: "NORMAL",
+    Normal: "NORMAL",
+  };
+  const riskLevel = Object.hasOwn(riskLevels, latestRecord?.risikoStuntingMl)
+    ? riskLevels[latestRecord.risikoStuntingMl]
+    : null;
 
   const recentLogs = await prisma.logKesehatan.findMany({
     where: { userId, tanggalCatat: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
@@ -616,7 +623,7 @@ const getGrowthSummary = async (balitaId, userId) => {
     },
     ai_assessment: {
       risk_level: riskLevel,
-      risk_label: mapRiskToLabel(riskLevel),
+      risk_label: riskLevel ? mapRiskToLabel(riskLevel) : "Penilaian AI belum tersedia",
       z_score_height_for_age: latestRecord?.zScoreTbU ?? null,
       z_score_weight_for_age: latestRecord?.zScoreBbU ?? null,
       keyword_warnings: keywordWarnings,
@@ -625,7 +632,7 @@ const getGrowthSummary = async (balitaId, userId) => {
       avg_daily_fluid_glasses: avgFluid,
       mpasi_compliance: mpasiCompliance,
     },
-    disclaimer: "AI adalah alat skrining awal dan bukan pengganti diagnosis medis profesional. Konsultasikan kondisi tumbuh kembang anak dengan ahli gizi melalui Tele-Consultation.",
+    disclaimer,
   };
 };
 
@@ -654,14 +661,14 @@ const getBmiChart = async (balitaId, userId) => {
     };
   });
 
-  const maxUsiaHari = Math.max(...childData.map((d) => d.usiaHari));
+  const usiaDays = [...new Set(childData.map((d) => d.usiaHari))];
 
   const whoCols = balita.jenisKelamin === "LAKI_LAKI"
     ? { median: "bmi_boy", sd2neg: "sd2neg_boy", sd2pos: "sd2pos_boy" }
     : { median: "bmi_girl", sd2neg: "sd2neg_girl", sd2pos: "sd2pos_girl" };
 
   const whoData = await prisma.bmi.findMany({
-    where: { day: { lte: maxUsiaHari } },
+    where: { day: { in: usiaDays } },
     select: {
       day: true,
       [whoCols.median]: true,
@@ -713,42 +720,45 @@ const getPercentile = async (balitaId, userId) => {
   if (!histories.length) return [];
 
   const isLaki = balita.jenisKelamin === "LAKI_LAKI";
+  const recordsWithAge = histories.map((rec) => ({
+    rec,
+    usiaHari: calcAgeDays(balita.tanggalLahir, rec.tanggalCatat),
+  }));
+  const uniqueDays = [...new Set(recordsWithAge.map((item) => item.usiaHari))];
 
-  const result = await Promise.all(
-    histories.map(async (rec) => {
-      const usiaHari = calcAgeDays(balita.tanggalLahir, rec.tanggalCatat);
+  const whoRows = isLaki
+    ? prisma.pertumbuhanLakiLaki?.findMany
+      ? await prisma.pertumbuhanLakiLaki.findMany({ where: { day: { in: uniqueDays } } })
+      : await Promise.all(uniqueDays.map((day) => prisma.pertumbuhanLakiLaki.findUnique({ where: { day } }))).then((rows) => rows.filter(Boolean))
+    : prisma.pertumbuhanPerempuan?.findMany
+      ? await prisma.pertumbuhanPerempuan.findMany({ where: { day: { in: uniqueDays } } })
+      : await Promise.all(uniqueDays.map((day) => prisma.pertumbuhanPerempuan.findUnique({ where: { day } }))).then((rows) => rows.filter(Boolean));
 
-      let whoRow;
-      if (isLaki) {
-        whoRow = await prisma.pertumbuhanLakiLaki.findUnique({ where: { day: usiaHari } });
-      } else {
-        whoRow = await prisma.pertumbuhanPerempuan.findUnique({ where: { day: usiaHari } });
-      }
+  const whoMap = new Map(whoRows.map((row) => [row.day, row]));
 
-      if (!whoRow || whoRow.p50_height === null || whoRow.p50_weight === null) {
-        whoRow = getApproximatedWhoRow(usiaHari, isLaki);
-      }
+  return recordsWithAge.map(({ rec, usiaHari }) => {
+    let whoRow = whoMap.get(usiaHari) || null;
+    if (!whoRow || whoRow.p50_height === null || whoRow.p50_weight === null) {
+      whoRow = getApproximatedWhoRow(usiaHari, isLaki);
+    }
 
-      const persentilTinggi = findPercentileBracket(rec.tinggiBadan, whoRow, HEIGHT_PERCENTILE_COLS);
-      const persentilBerat = findPercentileBracket(rec.beratBadan, whoRow, WEIGHT_PERCENTILE_COLS);
+    const persentilTinggi = findPercentileBracket(rec.tinggiBadan, whoRow, HEIGHT_PERCENTILE_COLS);
+    const persentilBerat = findPercentileBracket(rec.beratBadan, whoRow, WEIGHT_PERCENTILE_COLS);
 
-      return {
-        id: rec.id,
-        tanggalCatat: rec.tanggalCatat,
-        usiaHari,
-        tinggiBadan: rec.tinggiBadan,
-        beratBadan: rec.beratBadan,
-        persentilTinggi,
-        persentilBerat,
-        medianTinggi: whoRow ? whoRow.p50_height : null,
-        medianBerat: whoRow ? whoRow.p50_weight : null,
-        risikoStuntingMl: rec.risikoStuntingMl,
-        mlConfidence: rec.mlConfidence,
-      };
-    }),
-  );
-
-  return result;
+    return {
+      id: rec.id,
+      tanggalCatat: rec.tanggalCatat,
+      usiaHari,
+      tinggiBadan: rec.tinggiBadan,
+      beratBadan: rec.beratBadan,
+      persentilTinggi,
+      persentilBerat,
+      medianTinggi: whoRow ? whoRow.p50_height : null,
+      medianBerat: whoRow ? whoRow.p50_weight : null,
+      risikoStuntingMl: rec.risikoStuntingMl,
+      mlConfidence: rec.mlConfidence,
+    };
+  });
 };
 
 module.exports = {

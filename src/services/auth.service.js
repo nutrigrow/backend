@@ -53,7 +53,7 @@ const generateToken = (payload, type) => {
  * @param {Object} meta - Request metadata (userAgent, ipAddress)
  * @returns {Object} { accessToken, refreshToken }
  */
-const generateAuthTokens = async (user, meta = {}) => {
+const generateAuthTokens = async (user, meta = {}, db = prisma) => {
   const accessToken = generateToken(
     { sub: user.id, role: user.role },
     TOKEN_TYPES.ACCESS,
@@ -68,7 +68,7 @@ const generateAuthTokens = async (user, meta = {}) => {
     .digest("hex");
 
   // Store hashed refresh token in database
-  await prisma.refreshToken.create({
+  await db.refreshToken.create({
     data: {
       userId: user.id,
       tokenHash,
@@ -308,14 +308,21 @@ const refreshAccessToken = async (refreshTokenRaw, meta = {}) => {
     throw ApiError.forbidden("Akun tidak aktif");
   }
 
-  // 3. Revoke old refresh token (token rotation)
-  await prisma.refreshToken.update({
-    where: { id: storedToken.id },
-    data: { isRevoked: true },
-  });
+  // 3. Revoke old refresh token atomically & rotate inside transaction
+  const tokens = await prisma.$transaction(async (tx) => {
+    const revoked = await tx.refreshToken.updateMany({
+      where: { id: storedToken.id, isRevoked: false },
+      data: { isRevoked: true },
+    });
 
-  // 4. Generate new token pair
-  const tokens = await generateAuthTokens(storedToken.user, meta);
+    if (revoked.count === 0) {
+      throw ApiError.unauthorized(
+        "Refresh token tidak valid atau sudah digunakan",
+      );
+    }
+
+    return generateAuthTokens(storedToken.user, meta, tx);
+  });
 
   return tokens;
 };
@@ -435,6 +442,12 @@ const changePassword = async (userId, currentPassword, newPassword) => {
     where: { id: userId },
     data: { passwordHash },
   });
+
+  // Revoke all existing refresh tokens (force re-login on other sessions)
+  await prisma.refreshToken.updateMany({
+    where: { userId, isRevoked: false },
+    data: { isRevoked: true },
+  });
 };
 
 /**
@@ -536,8 +549,8 @@ const updateMe = async (userId, updateData) => {
             await prisma.rekamPertumbuhan.update({
               where: { id: record.id },
               data: {
-                risikoStuntingMl: prediction.prediction_label,
-                mlConfidence: prediction.confidence * 100,
+                risikoStuntingMl: prediction.risk_label ?? prediction.prediction_label ?? null,
+                mlConfidence: prediction.confidence != null ? prediction.confidence * 100 : null,
               }
             });
           } catch (error) {

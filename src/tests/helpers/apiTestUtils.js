@@ -78,6 +78,8 @@ export const serviceMethodNames = {
     'updateCartItemQuantity',
     'deleteCartItem',
     'addAddress',
+    'updateAddress',
+    'deleteAddress',
     'getAddresses',
     'checkoutCart',
     'checkoutDirect',
@@ -100,6 +102,7 @@ export const serviceMethodNames = {
     'getLatestGrowth',
     'getBmiChart',
     'getPercentile',
+    'getGrowthSummary',
   ],
   healthLog: [
     'createOrUpdateLog',

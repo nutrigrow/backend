@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
 import { ApiError, bearer, createApiTestContext } from '../helpers/apiTestUtils.js';
+
+const disclaimer = createRequire(import.meta.url)('../../utils/screeningDisclaimer');
 
 describe('Children API', () => {
   let ctx;
@@ -196,6 +199,25 @@ describe('Children API', () => {
 
     expect(res.status).toBe(200);
     expect(ctx.services.children.updateGrowthRecord).toHaveBeenCalledWith(101, 7, payload);
+  });
+
+  it.each([
+    ['post', '/api/children/1/growth', 'createGrowthRecord'],
+    ['put', '/api/children/growth/101', 'updateGrowthRecord'],
+    ['get', '/api/children/1/growth/latest', 'getLatestGrowth'],
+    ['get', '/api/children/1/growth/summary', 'getGrowthSummary'],
+  ])('%s %s preserves the non-diagnostic screening disclaimer in the HTTP response', async (method, path, service) => {
+    const data = { id: 101, disclaimer, risikoStuntingMl: null };
+    if (service === 'getLatestGrowth') ctx.services.children[service].mockResolvedValue({ data });
+    else ctx.services.children[service].mockResolvedValue(data);
+
+    const req = ctx.request[method](path).set('Authorization', bearer(ctx.userToken));
+    const res = await (['post', 'put'].includes(method)
+      ? req.send({ tinggiBadan: 75, beratBadan: 9.5, tanggalCatat: '2026-01-01' })
+      : req);
+    expect(res.status).toBe(method === 'post' ? 201 : 200);
+    expect(res.body.data.disclaimer).toBe(disclaimer);
+    expect(res.body.data.disclaimer).toContain('bukan diagnosis medis');
   });
 
   it('API-P0-012 DELETE /api/children/growth/:recordId deletes owner growth record', async () => {

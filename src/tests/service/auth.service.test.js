@@ -20,6 +20,7 @@ const { prisma, bcrypt, emailService, aiService } = vi.hoisted(() => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
+    $transaction: vi.fn(),
     balita: {
       findMany: vi.fn(),
     },
@@ -182,13 +183,15 @@ describe('authService.login', () => {
 });
 
 describe('authService.refreshAccessToken', () => {
-  it('rotates a valid refresh token', async () => {
+  it('rotates a valid refresh token atomically', async () => {
     const refreshToken = jwt.sign({ sub: user.id, type: 'refresh' }, process.env.JWT_SECRET);
 
     prisma.refreshToken.findFirst.mockResolvedValue({
       id: 11,
       user,
     });
+    prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+    prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
 
     const tokens = await authService.refreshAccessToken(refreshToken, {
       userAgent: 'vitest',
@@ -196,11 +199,27 @@ describe('authService.refreshAccessToken', () => {
 
     expect(tokens.accessToken).toEqual(expect.any(String));
     expect(tokens.refreshToken).toEqual(expect.any(String));
-    expect(prisma.refreshToken.update).toHaveBeenCalledWith({
-      where: { id: 11 },
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { id: 11, isRevoked: false },
       data: { isRevoked: true },
     });
     expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects concurrent replay when token was already rotated', async () => {
+    const refreshToken = jwt.sign({ sub: user.id, type: 'refresh' }, process.env.JWT_SECRET);
+
+    prisma.refreshToken.findFirst.mockResolvedValue({
+      id: 11,
+      user,
+    });
+    prisma.refreshToken.updateMany.mockResolvedValue({ count: 0 });
+    prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
+
+    await expect(authService.refreshAccessToken(refreshToken)).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
   });
 });
 
@@ -215,6 +234,23 @@ describe('authService.changePassword', () => {
     });
 
     expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('updates password and revokes existing refresh tokens', async () => {
+    prisma.user.findUnique.mockResolvedValue(user);
+    bcrypt.compare.mockResolvedValue(true);
+    bcrypt.hash.mockResolvedValue('hashed-new');
+
+    await authService.changePassword(7, 'Password1', 'NewPassword1');
+
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 7 },
+      data: { passwordHash: 'hashed-new' },
+    });
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: 7, isRevoked: false },
+      data: { isRevoked: true },
+    });
   });
 });
 

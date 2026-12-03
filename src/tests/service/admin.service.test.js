@@ -226,5 +226,19 @@ describe('adminService.updateShopOrderStatus', () => {
       }),
     );
   });
+
+  it('rejects reverting a terminal shop order status to another status', async () => {
+    prisma.transaksi.findFirst.mockResolvedValue({
+      ...shopOrder,
+      statusBayar: 'FAILED',
+    });
+
+    await expect(
+      adminService.updateShopOrderStatus(5, { statusBayar: 'SUCCESS' }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    expect(prisma.produkNutrishop.update).not.toHaveBeenCalled();
+    expect(prisma.transaksi.update).not.toHaveBeenCalled();
+  });
 });
 

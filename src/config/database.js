@@ -8,7 +8,12 @@ const globalForPrisma = globalThis;
 const createPrismaClient = () => {
     const connectionString = process.env.DATABASE_URL;
 
-    const adapter = new PrismaPg({ connectionString });
+    const adapter = new PrismaPg({
+        connectionString,
+        max: Number(process.env.PG_POOL_MAX) || 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 10000,
+    });
 
     return new PrismaClient({
         adapter,

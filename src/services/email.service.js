@@ -21,10 +21,13 @@ const getSmtpTransporter = () => {
         pass: process.env.SMTP_PASS,
       },
       tls: {
-        rejectUnauthorized: false, // penting untuk VPS / Docker
+        rejectUnauthorized: process.env.NODE_ENV === "production",
       },
-      logger: true,
-      debug: true,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+      logger: process.env.NODE_ENV !== "production",
+      debug: process.env.NODE_ENV !== "production",
     });
   }
   return smtpTransporter;

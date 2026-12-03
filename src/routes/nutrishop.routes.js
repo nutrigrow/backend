@@ -53,6 +53,12 @@ router.delete('/cart/:id', nutrishopController.deleteCartItem);
 // POST /api/addresses
 router.post('/addresses', nutrishopController.addAddress);
 
+// PUT /api/addresses/:id
+router.put('/addresses/:id', nutrishopController.updateAddress);
+
+// DELETE /api/addresses/:id
+router.delete('/addresses/:id', nutrishopController.deleteAddress);
+
 // GET /api/addresses
 router.get('/addresses', nutrishopController.getAddresses);
 

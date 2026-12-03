@@ -12,7 +12,12 @@ const SHIPPING_COSTS = {
 
 const MIDTRANS_SERVER_KEY = process.env.MIDTRANS_SERVER_KEY || '';
 const MIDTRANS_CLIENT_KEY = process.env.MIDTRANS_CLIENT_KEY || '';
-const MIDTRANS_IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const isSandboxKey =
+    MIDTRANS_SERVER_KEY.startsWith('SB-Mid-') || MIDTRANS_CLIENT_KEY.startsWith('SB-Mid-');
+const MIDTRANS_IS_PRODUCTION =
+    process.env.MIDTRANS_IS_PRODUCTION !== undefined
+        ? process.env.MIDTRANS_IS_PRODUCTION === 'true'
+        : process.env.NODE_ENV === 'production' && !isSandboxKey;
 const MIDTRANS_READY = Boolean(MIDTRANS_SERVER_KEY && MIDTRANS_CLIENT_KEY);
 
 const ORDER_INCLUDE = {
@@ -242,7 +247,8 @@ const updatePaymentStatusByOrderId = async ({
     transactionStatus,
     fraudStatus,
     midtransTransactionId,
-    paymentType
+    paymentType,
+    expectedGrossAmount
 }) => {
     const targetOrderId = String(orderId || '').trim();
 
@@ -262,11 +268,48 @@ const updatePaymentStatusByOrderId = async ({
             throw ApiError.notFound('Order not found');
         }
 
+        if (
+            expectedGrossAmount !== undefined &&
+            Math.round(Number(expectedGrossAmount)) !== existing.totalHarga
+        ) {
+            throw ApiError.badRequest('Gross amount mismatch');
+        }
+
+        // Prevent status regression from terminal states
+        if (existing.statusBayar !== 'PENDING') {
+            if (existing.statusBayar === nextStatusBayar) {
+                return existing;
+            }
+            if (!(existing.statusBayar === 'SUCCESS' && nextStatusBayar === 'REFUND')) {
+                return existing;
+            }
+        }
+
         const shouldRestoreStock =
             existing.statusBayar === 'PENDING' && RESTORABLE_STATUSES.has(nextStatusBayar);
 
+        if (typeof tx.transaksi.updateMany === 'function') {
+            const transitionLock = await tx.transaksi.updateMany({
+                where: { id: existing.id, statusBayar: existing.statusBayar },
+                data: {
+                    statusBayar: nextStatusBayar,
+                    midtransTransactionId: midtransTransactionId || existing.midtransTransactionId,
+                    paymentType: paymentType || existing.paymentType,
+                    paidAt: nextStatusBayar === 'SUCCESS' ? new Date() : existing.paidAt
+                }
+            });
+
+            if (transitionLock.count === 0) {
+                return tx.transaksi.findUnique({
+                    where: { id: existing.id },
+                    include: ORDER_INCLUDE
+                });
+            }
+        }
+
         if (shouldRestoreStock) {
-            for (const item of existing.detailTransaksi) {
+            const sortedItems = [...existing.detailTransaksi].sort((a, b) => a.produkId - b.produkId);
+            for (const item of sortedItems) {
                 await tx.produkNutrishop.update({
                     where: { id: item.produkId },
                     data: { stok: { increment: item.kuantitas } }
@@ -274,16 +317,21 @@ const updatePaymentStatusByOrderId = async ({
             }
         }
 
-        const order = await tx.transaksi.update({
-            where: { id: existing.id },
-            data: {
-                statusBayar: nextStatusBayar,
-                midtransTransactionId: midtransTransactionId || existing.midtransTransactionId,
-                paymentType: paymentType || existing.paymentType,
-                paidAt: nextStatusBayar === 'SUCCESS' ? new Date() : existing.paidAt
-            },
-            include: ORDER_INCLUDE
-        });
+        const order = typeof tx.transaksi.updateMany === 'function'
+            ? await tx.transaksi.findUnique({
+                  where: { id: existing.id },
+                  include: ORDER_INCLUDE
+              })
+            : await tx.transaksi.update({
+                  where: { id: existing.id },
+                  data: {
+                      statusBayar: nextStatusBayar,
+                      midtransTransactionId: midtransTransactionId || existing.midtransTransactionId,
+                      paymentType: paymentType || existing.paymentType,
+                      paidAt: nextStatusBayar === 'SUCCESS' ? new Date() : existing.paidAt
+                  },
+                  include: ORDER_INCLUDE
+              });
 
         // SPECIAL HANDLING: If Tele-Consultation payment is SUCCESS, update consultation status
         if (nextStatusBayar === 'SUCCESS' && existing.jenisTransaksi === 'TELE_NUTRITIONIST') {
@@ -322,7 +370,9 @@ const verifyMidtransSignature = ({ orderId, statusCode, grossAmount, signatureKe
 
     const payload = `${orderId}${statusCode}${grossAmount}${MIDTRANS_SERVER_KEY}`;
     const expected = crypto.createHash('sha512').update(payload).digest('hex');
-    return expected === String(signatureKey || '');
+    const provided = String(signatureKey || '');
+    if (expected.length !== provided.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(provided, 'utf8'));
 };
 
 const validateProductStock = async (productId, quantity) => {
@@ -362,10 +412,19 @@ const getProducts = async (filters) => {
         };
     }
 
-    if (minPrice || maxPrice) {
-        where.harga = {};
-        if (minPrice) where.harga.gte = parseInt(minPrice, 10);
-        if (maxPrice) where.harga.lte = parseInt(maxPrice, 10);
+    if (minPrice !== undefined && minPrice !== '') {
+        const parsedMin = Number.parseInt(minPrice, 10);
+        if (!Number.isFinite(parsedMin) || parsedMin < 0) {
+            throw ApiError.badRequest('minPrice must be a non-negative integer');
+        }
+        where.harga = { ...(where.harga || {}), gte: parsedMin };
+    }
+    if (maxPrice !== undefined && maxPrice !== '') {
+        const parsedMax = Number.parseInt(maxPrice, 10);
+        if (!Number.isFinite(parsedMax) || parsedMax < 0) {
+            throw ApiError.badRequest('maxPrice must be a non-negative integer');
+        }
+        where.harga = { ...(where.harga || {}), lte: parsedMax };
     }
 
     if (kategori) {
@@ -556,10 +615,35 @@ const deleteCartItem = async (userId, cartItemId) => {
 // ============================================
 // ADDRESS SERVICES
 // ============================================
-const addAddress = async (userId, data) => {
-    const { isUtama } = data;
+const pickAddressFields = (data = {}) => {
+    const namaPenerima = String(data.namaPenerima || '').trim();
+    const noTelepon = String(data.noTelepon || '').trim();
+    const alamatLengkap = String(data.alamatLengkap || '').trim();
+    const kelurahan = String(data.kelurahan || '').trim();
+    const kecamatan = String(data.kecamatan || '').trim();
+    const kota = String(data.kota || '').trim();
+    const kodePos = String(data.kodePos || '').trim();
 
-    if (isUtama) {
+    if (!namaPenerima || !noTelepon || !alamatLengkap || !kota || !kodePos) {
+        throw ApiError.badRequest('Data alamat belum lengkap');
+    }
+
+    return {
+        namaPenerima,
+        noTelepon,
+        alamatLengkap,
+        kelurahan,
+        kecamatan,
+        kota,
+        kodePos,
+        isUtama: Boolean(data.isUtama)
+    };
+};
+
+const addAddress = async (userId, data) => {
+    const payload = pickAddressFields(data);
+
+    if (payload.isUtama) {
         await prisma.alamatPengiriman.updateMany({
             where: { userId, isUtama: true },
             data: { isUtama: false }
@@ -569,9 +653,56 @@ const addAddress = async (userId, data) => {
     return prisma.alamatPengiriman.create({
         data: {
             userId,
-            ...data
+            ...payload
         }
     });
+};
+
+const updateAddress = async (userId, id, data) => {
+    const addressId = parsePositiveInt(id, 'id');
+    const existing = await prisma.alamatPengiriman.findFirst({
+        where: { id: addressId, userId }
+    });
+    if (!existing) {
+        throw ApiError.notFound('Address not found or does not belong to user');
+    }
+
+    const payload = pickAddressFields({ ...existing, ...data });
+
+    if (payload.isUtama) {
+        await prisma.alamatPengiriman.updateMany({
+            where: { userId, isUtama: true, id: { not: addressId } },
+            data: { isUtama: false }
+        });
+    }
+
+    return prisma.alamatPengiriman.update({
+        where: { id: addressId },
+        data: payload
+    });
+};
+
+const deleteAddress = async (userId, id) => {
+    const addressId = parsePositiveInt(id, 'id');
+    const existing = await prisma.alamatPengiriman.findFirst({
+        where: { id: addressId, userId }
+    });
+    if (!existing) {
+        throw ApiError.notFound('Address not found or does not belong to user');
+    }
+
+    try {
+        await prisma.alamatPengiriman.delete({
+            where: { id: addressId }
+        });
+    } catch (error) {
+        if (error.code === 'P2003') {
+            throw ApiError.badRequest('Alamat yang sudah pernah dipakai dalam transaksi tidak dapat dihapus');
+        }
+        throw error;
+    }
+
+    return { id: addressId };
 };
 
 const getAddresses = async (userId) => {
@@ -724,7 +855,8 @@ const handleMidtransWebhook = async (payload) => {
         transactionStatus,
         fraudStatus: payload.fraud_status,
         midtransTransactionId: payload.transaction_id,
-        paymentType: payload.payment_type
+        paymentType: payload.payment_type,
+        expectedGrossAmount: grossAmount
     });
 };
 
@@ -732,7 +864,10 @@ const handleMidtransWebhook = async (payload) => {
 // CHECKOUT SERVICES
 // ============================================
 const checkoutCart = async (userId, data) => {
-    const cartItemIds = (data.cartItemIds || []).map((id) => parsePositiveInt(id, 'cartItemIds'));
+    if (!Array.isArray(data.cartItemIds)) {
+        throw ApiError.badRequest('cartItemIds must be an array');
+    }
+    const cartItemIds = data.cartItemIds.map((id) => parsePositiveInt(id, 'cartItemIds'));
     const alamatId = parsePositiveInt(data.alamatId, 'alamatId');
     const metodePengiriman = parseShippingMethod(data.metodePengiriman);
 
@@ -785,7 +920,8 @@ const checkoutCart = async (userId, data) => {
 
     const shippingCost = SHIPPING_COSTS[metodePengiriman];
     const totalAmount = subtotal + shippingCost;
-    const orderId = `SHOP-${Date.now()}-${userId}`;
+    const orderId = `SHOP-${Date.now()}-${userId}-${crypto.randomBytes(2).toString('hex')}`;
+    const sortedCartItems = [...cartItems].sort((a, b) => a.produkId - b.produkId);
 
     const order = await prisma.$transaction(async (tx) => {
         const created = await tx.transaksi.create({
@@ -805,7 +941,7 @@ const checkoutCart = async (userId, data) => {
             include: ORDER_INCLUDE
         });
 
-        for (const item of cartItems) {
+        for (const item of sortedCartItems) {
             const updatedStock = await tx.produkNutrishop.updateMany({
                 where: {
                     id: item.produkId,
@@ -860,7 +996,7 @@ const checkoutDirect = async (userId, data) => {
     const subtotal = product.harga * kuantitas;
     const shippingCost = SHIPPING_COSTS[metodePengiriman];
     const totalAmount = subtotal + shippingCost;
-    const orderId = `SHOP-${Date.now()}-${userId}`;
+    const orderId = `SHOP-${Date.now()}-${userId}-${crypto.randomBytes(2).toString('hex')}`;
 
     const order = await prisma.$transaction(async (tx) => {
         const created = await tx.transaksi.create({
@@ -926,6 +1062,8 @@ module.exports = {
     updateCartItemQuantity,
     deleteCartItem,
     addAddress,
+    updateAddress,
+    deleteAddress,
     getAddresses,
     getOrders,
     getOrderById,

@@ -120,6 +120,7 @@ const updateProfileSchema = {
       .number()
       .min(100, "Tinggi badan tidak wajar (terlalu rendah)")
       .max(250, "Tinggi badan tidak wajar (terlalu tinggi)")
+      .nullable()
       .optional(),
   }),
 };

@@ -11,8 +11,22 @@ const errorHandler = (err, req, res, _next) => {
 
   // Prisma: Unique constraint violation
   if (err.code === "P2002") {
-    const field = err.meta?.target?.[0] || "field";
+    const target = err.meta?.target;
+    const field = Array.isArray(target)
+      ? target[0]
+      : typeof target === "string"
+        ? target
+        : "field";
     error = ApiError.conflict(`${field} sudah digunakan`);
+  }
+
+  // Multer: File upload validation error
+  if (err.name === "MulterError") {
+    const message =
+      err.code === "LIMIT_FILE_SIZE"
+        ? "Ukuran file melebihi batas maksimal (2MB)"
+        : err.message || "Gagal mengunggah file";
+    error = ApiError.badRequest(message);
   }
 
   // Prisma: Record not found
@@ -43,10 +57,14 @@ const errorHandler = (err, req, res, _next) => {
 
   const statusCode = error.statusCode || 500;
   const status = error.status || "error";
+  const isProd = process.env.NODE_ENV === "production";
 
   const response = {
     status,
-    message: error.message || "Terjadi kesalahan pada server",
+    message:
+      statusCode >= 500 && isProd
+        ? "Terjadi kesalahan pada server"
+        : error.message || "Terjadi kesalahan pada server",
   };
 
   // Include validation errors if present

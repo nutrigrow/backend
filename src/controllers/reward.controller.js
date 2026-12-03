@@ -1,3 +1,4 @@
+const ApiError = require('../utils/ApiError');
 const catchAsync = require('../utils/catchAsync');
 const { success } = require('../utils/responseHelper');
 const rewardService = require('../services/reward.service');
@@ -27,7 +28,14 @@ const getMissions = catchAsync(async (req, res) => {
 });
 
 const getHistory = catchAsync(async (req, res) => {
-  const limit = req.query.limit ? parseInt(req.query.limit, 10) : 20;
+  let limit = 20;
+  if (req.query.limit !== undefined) {
+    const parsed = Number.parseInt(req.query.limit, 10);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw ApiError.badRequest('Parameter limit harus berupa bilangan bulat positif');
+    }
+    limit = Math.min(parsed, 100);
+  }
   const data = await rewardService.getPointHistory(req.user.id, limit);
   success(res, {
     message: 'Riwayat transaksi poin berhasil diambil',

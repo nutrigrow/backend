@@ -1,28 +1,49 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 let consultationService;
 
-const { prisma, childrenService } = vi.hoisted(() => ({
-  childrenService: { getGrowthSummary: vi.fn() },
-  prisma: {
-    profilAhliGizi: {
-      findUnique: vi.fn(),
+const { prisma, childrenService, midtransClient, midtransCoreApi } = vi.hoisted(() => {
+  const midtransCoreApi = {
+    transaction: {
+      status: vi.fn(),
     },
-    konsultasi: {
-      findMany: vi.fn(),
-      findUnique: vi.fn(),
-      update: vi.fn(),
+  };
+  const midtransSnap = {
+    createTransaction: vi.fn(),
+  };
+
+  function Snap() {
+    return midtransSnap;
+  }
+
+  function CoreApi() {
+    return midtransCoreApi;
+  }
+
+  return {
+    childrenService: { getGrowthSummary: vi.fn() },
+    midtransCoreApi,
+    midtransClient: { Snap, CoreApi },
+    prisma: {
+      profilAhliGizi: {
+        findUnique: vi.fn(),
+      },
+      konsultasi: {
+        findMany: vi.fn(),
+        findUnique: vi.fn(),
+        update: vi.fn(),
+      },
+      transaksi: {
+        update: vi.fn(),
+      },
+      balita: { findFirst: vi.fn() },
+      followUp: { upsert: vi.fn() },
+      $transaction: vi.fn(),
     },
-    transaksi: {
-      update: vi.fn(),
-    },
-    balita: { findFirst: vi.fn() },
-    followUp: { upsert: vi.fn() },
-    $transaction: vi.fn(),
-  },
-}));
+  };
+});
 
 const specialist = {
   id: 3,
@@ -42,9 +63,14 @@ const specialist = {
 };
 
 const loadService = () => {
+  vi.stubEnv('MIDTRANS_SERVER_KEY', 'test-server');
+  vi.stubEnv('MIDTRANS_CLIENT_KEY', 'test-client');
+  vi.stubEnv('MIDTRANS_IS_PRODUCTION', 'false');
+
   const databasePath = require.resolve('../../config/database');
   const servicePath = require.resolve('../../services/consultation.service');
   const childrenPath = require.resolve('../../services/children.service');
+  const midtransPath = require.resolve('midtrans-client');
 
   delete require.cache[servicePath];
   require.cache[childrenPath] = {
@@ -52,6 +78,12 @@ const loadService = () => {
     filename: childrenPath,
     loaded: true,
     exports: childrenService,
+  };
+  require.cache[midtransPath] = {
+    id: midtransPath,
+    filename: midtransPath,
+    loaded: true,
+    exports: midtransClient,
   };
   require.cache[databasePath] = {
     id: databasePath,
@@ -67,6 +99,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
   loadService();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('consultationService.getAvailability', () => {
@@ -153,30 +189,65 @@ describe('consultationService ownership actions', () => {
     });
   });
 
-  it('confirms payment by updating transaction and consultation status', async () => {
+  it('confirms payment only after verifying Midtrans transaction status', async () => {
     const confirmed = { id: 10, status: 'CONFIRMED' };
 
     prisma.konsultasi.findUnique.mockResolvedValue({
       id: 10,
       userId: 7,
       transaksiId: 22,
-      transaksi: { id: 22 },
+      status: 'BOOKED',
+      transaksi: {
+        id: 22,
+        midtransOrderId: 'CONS-10-1234',
+        totalHarga: 100000,
+        statusBayar: 'PENDING',
+      },
+    });
+    midtransCoreApi.transaction.status.mockResolvedValue({
+      transaction_status: 'settlement',
+      gross_amount: '100000.00',
     });
     prisma.transaksi.update.mockResolvedValue({ id: 22, statusBayar: 'SUCCESS' });
     prisma.konsultasi.update.mockResolvedValue(confirmed);
 
     await expect(consultationService.confirmPayment(10, 7)).resolves.toEqual(confirmed);
+    expect(midtransCoreApi.transaction.status).toHaveBeenCalledWith('CONS-10-1234');
     expect(prisma.transaksi.update).toHaveBeenCalledWith({
       where: { id: 22 },
-      data: {
+      data: expect.objectContaining({
         statusBayar: 'SUCCESS',
         paidAt: expect.any(Date),
-      },
+      }),
     });
     expect(prisma.konsultasi.update).toHaveBeenCalledWith({
       where: { id: 10 },
       data: { status: 'CONFIRMED' },
     });
+  });
+
+  it('rejects confirmPayment when Midtrans reports transaction is still pending', async () => {
+    prisma.konsultasi.findUnique.mockResolvedValue({
+      id: 10,
+      userId: 7,
+      transaksiId: 22,
+      status: 'BOOKED',
+      transaksi: {
+        id: 22,
+        midtransOrderId: 'CONS-10-1234',
+        totalHarga: 100000,
+        statusBayar: 'PENDING',
+      },
+    });
+    midtransCoreApi.transaction.status.mockResolvedValue({
+      transaction_status: 'pending',
+      gross_amount: '100000.00',
+    });
+
+    await expect(consultationService.confirmPayment(10, 7)).rejects.toMatchObject({
+      statusCode: 400,
+    });
+    expect(prisma.konsultasi.update).not.toHaveBeenCalled();
   });
 });
 

@@ -1,39 +1,75 @@
+const crypto = require("crypto");
 const prisma = require("../config/database");
 const ApiError = require("../utils/ApiError");
 const midtransClient = require('midtrans-client');
 const childrenService = require("./children.service");
-const { consultationAccessSchema, createFollowUpSchema } = require("../validators/consultation.validator");
-
-const validateInput = (schema, input) => {
-  const result = schema.safeParse(input);
-  if (!result.success) {
-    throw ApiError.badRequest("Validasi gagal", result.error.issues.map((issue) => ({
-      field: issue.path.join("."),
-      message: issue.message,
-    })));
-  }
-  return result.data;
-};
+const {
+  consultationAccessSchema,
+  createFollowUpSchema,
+} = require("../validators/consultation.validator");
 
 const MIDTRANS_SERVER_KEY = process.env.MIDTRANS_SERVER_KEY || '';
 const MIDTRANS_CLIENT_KEY = process.env.MIDTRANS_CLIENT_KEY || '';
-const MIDTRANS_IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const isSandboxKey =
+  MIDTRANS_SERVER_KEY.startsWith('SB-Mid-') || MIDTRANS_CLIENT_KEY.startsWith('SB-Mid-');
+const MIDTRANS_IS_PRODUCTION =
+  process.env.MIDTRANS_IS_PRODUCTION !== undefined
+    ? process.env.MIDTRANS_IS_PRODUCTION === 'true'
+    : process.env.NODE_ENV === 'production' && !isSandboxKey;
 const MIDTRANS_READY = Boolean(MIDTRANS_SERVER_KEY && MIDTRANS_CLIENT_KEY);
 
 let snap = null;
+let coreApi = null;
 if (MIDTRANS_READY) {
     snap = new midtransClient.Snap({
         isProduction: MIDTRANS_IS_PRODUCTION,
         serverKey: MIDTRANS_SERVER_KEY,
         clientKey: MIDTRANS_CLIENT_KEY
     });
+    coreApi = new midtransClient.CoreApi({
+        isProduction: MIDTRANS_IS_PRODUCTION,
+        serverKey: MIDTRANS_SERVER_KEY,
+        clientKey: MIDTRANS_CLIENT_KEY
+    });
 }
+
+const mapMidtransToPaymentStatus = (transactionStatus, fraudStatus) => {
+  const tx = String(transactionStatus || '').toLowerCase();
+  const fraud = String(fraudStatus || '').toLowerCase();
+
+  if (tx === 'capture') {
+    if (fraud === 'challenge') return 'PENDING';
+    if (!fraud || fraud === 'accept') return 'SUCCESS';
+    return 'FAILED';
+  }
+  if (tx === 'settlement') return 'SUCCESS';
+  if (tx === 'pending') return 'PENDING';
+  if (tx === 'expire') return 'EXPIRED';
+  if (tx === 'refund' || tx === 'partial_refund') return 'REFUND';
+  if (tx === 'deny' || tx === 'cancel' || tx === 'failure') return 'FAILED';
+  return 'PENDING';
+};
+
+const validateInput = (schema, value) => {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const issues = result.error.issues ?? result.error.errors ?? [];
+  throw ApiError.badRequest(issues[0]?.message || 'Input tidak valid');
+};
 
 /**
  * Check availability for a specialist on a specific date
  */
 const getAvailability = async (specialistId, dateStr) => {
-  const [year, month, day] = dateStr.split('-').map(Number);
+  const parsedId = Number(specialistId);
+  if (!Number.isInteger(parsedId) || parsedId <= 0) {
+    throw ApiError.badRequest("ID spesialis tidak valid");
+  }
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) {
+    throw ApiError.badRequest("Format tanggal harus YYYY-MM-DD");
+  }
+
+  const [year, month, day] = String(dateStr).split('-').map(Number);
 
   const refDate = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
   const dayName = new Intl.DateTimeFormat('id-ID', {
@@ -42,7 +78,7 @@ const getAvailability = async (specialistId, dateStr) => {
   }).format(refDate);
 
   const specialist = await prisma.profilAhliGizi.findUnique({
-    where: { id: Number(specialistId) },
+    where: { id: parsedId },
     select: {
       jadwal: true,
       isAvailable: true,
@@ -78,7 +114,7 @@ const getAvailability = async (specialistId, dateStr) => {
 
   const existingBookings = await prisma.konsultasi.findMany({
     where: {
-      ahliGiziId: Number(specialistId),
+      ahliGiziId: parsedId,
       jadwalSesi: {
         gte: startOfDay,
         lte: endOfDay
@@ -126,6 +162,12 @@ const getAvailability = async (specialistId, dateStr) => {
 const createBooking = async (userId, body) => {
   const { ahliGiziId, jadwalSesi, metode } = body;
   const date = new Date(jadwalSesi);
+  if (Number.isNaN(date.getTime())) {
+    throw ApiError.badRequest("Jadwal sesi tidak valid");
+  }
+  if (!['VIDEO_CALL', 'CHAT'].includes(metode)) {
+    throw ApiError.badRequest("Metode konsultasi tidak valid");
+  }
 
   const specialist = await prisma.profilAhliGizi.findUnique({
     where: { id: Number(ahliGiziId) },
@@ -141,9 +183,9 @@ const createBooking = async (userId, body) => {
   const pajak = Math.round(harga * 0.1);
   const totalHarga = harga + pajak;
 
-  const orderId = `CONS-${Date.now()}-${userId}`;
+  const orderId = `CONS-${Date.now()}-${userId}-${crypto.randomBytes(2).toString('hex')}`;
 
-  return await prisma.$transaction(async (tx) => {
+  const { transaksi, konsultasi } = await prisma.$transaction(async (tx) => {
     const existing = await tx.konsultasi.findFirst({
       where: {
         ahliGiziId: Number(ahliGiziId),
@@ -153,7 +195,7 @@ const createBooking = async (userId, body) => {
     });
     if (existing) throw ApiError.badRequest("Jadwal sudah terisi, silakan pilih waktu lain");
 
-    const transaksi = await tx.transaksi.create({
+    const createdTx = await tx.transaksi.create({
       data: {
         userId,
         midtransOrderId: orderId,
@@ -163,11 +205,11 @@ const createBooking = async (userId, body) => {
       }
     });
 
-    const konsultasi = await tx.konsultasi.create({
+    const createdKonsultasi = await tx.konsultasi.create({
       data: {
         userId,
         ahliGiziId: Number(ahliGiziId),
-        transaksiId: transaksi.id,
+        transaksiId: createdTx.id,
         jadwalSesi: date,
         metode,
         status: 'BOOKED',
@@ -179,90 +221,155 @@ const createBooking = async (userId, body) => {
       }
     });
 
-    let snapToken = null;
-    let snapRedirectUrl = null;
-
-    if (snap) {
-      const user = await tx.user.findUnique({ where: { id: userId } });
-      const parameter = {
-        transaction_details: {
-          order_id: orderId,
-          gross_amount: totalHarga
-        },
-        item_details: [
-          {
-            id: `CONS-${metode}`,
-            price: harga,
-            quantity: 1,
-            name: `Konsultasi ${metode === 'VIDEO_CALL' ? 'Video' : 'Chat'} - ${specialist.user.nama}`
-          },
-          {
-            id: 'TAX',
-            price: pajak,
-            quantity: 1,
-            name: 'Pajak (10%)'
-          }
-        ],
-        customer_details: {
-          first_name: user.nama,
-          email: user.email,
-        }
-      };
-
-      const snapResponse = await snap.createTransaction(parameter);
-      snapToken = snapResponse.token;
-      snapRedirectUrl = snapResponse.redirect_url;
-
-      await tx.transaksi.update({
-        where: { id: transaksi.id },
-        data: { snapToken }
-      });
-    }
-
-    return {
-      konsultasi,
-      snapToken,
-      snapRedirectUrl
-    };
+    return { transaksi: createdTx, konsultasi: createdKonsultasi };
   });
+
+  let snapToken = null;
+  let snapRedirectUrl = null;
+
+  if (snap) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { nama: true, email: true }
+    });
+    const parameter = {
+      transaction_details: {
+        order_id: orderId,
+        gross_amount: totalHarga
+      },
+      item_details: [
+        {
+          id: `CONS-${metode}`,
+          price: harga,
+          quantity: 1,
+          name: `Konsultasi ${metode === 'VIDEO_CALL' ? 'Video' : 'Chat'} - ${specialist.user.nama}`
+        },
+        {
+          id: 'TAX',
+          price: pajak,
+          quantity: 1,
+          name: 'Pajak (10%)'
+        }
+      ],
+      customer_details: {
+        first_name: user?.nama || 'Pengguna NutriGrow',
+        email: user?.email,
+      }
+    };
+
+    const snapResponse = await snap.createTransaction(parameter);
+    snapToken = snapResponse.token;
+    snapRedirectUrl = snapResponse.redirect_url;
+
+    await prisma.transaksi.update({
+      where: { id: transaksi.id },
+      data: { snapToken }
+    });
+  }
+
+  return {
+    konsultasi,
+    snapToken,
+    snapRedirectUrl,
+    midtransClientKey: MIDTRANS_CLIENT_KEY || null,
+    midtransIsProduction: MIDTRANS_IS_PRODUCTION,
+    paymentGatewayConfigured: MIDTRANS_READY,
+  };
 };
 
 /**
  * Get user's consultations
  */
 const getMyConsultations = async (userId) => {
-  return prisma.konsultasi.findMany({
-    where: { userId },
+  let isNutritionist = false;
+  if (prisma.user && prisma.user.findUnique) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
+    isNutritionist = user?.role === 'AHLI_GIZI';
+  }
+
+  const where = isNutritionist ? { ahliGizi: { userId } } : { userId };
+
+  const consultations = await prisma.konsultasi.findMany({
+    where,
     include: {
       ahliGizi: {
         include: { user: { select: { nama: true, avatarUrl: true } } }
       },
-      transaksi: true,
+      user: {
+        select: { id: true, nama: true, email: true, avatarUrl: true }
+      },
+      transaksi: {
+        select: {
+          id: true,
+          midtransOrderId: true,
+          totalHarga: true,
+          statusBayar: true,
+          snapToken: true,
+          paidAt: true,
+        }
+      },
       followUp: true
     },
     orderBy: { jadwalSesi: 'desc' }
   });
+
+  return consultations.map((c) => ({
+    ...c,
+    midtransClientKey: MIDTRANS_CLIENT_KEY || null,
+    midtransIsProduction: MIDTRANS_IS_PRODUCTION,
+  }));
 };
 
 /**
  * Reschedule consultation
  */
 const reschedule = async (consultationId, userId, newJadwalSesi) => {
-  const konsultasi = await prisma.konsultasi.findUnique({
-    where: { id: Number(consultationId) }
-  });
-
-  if (!konsultasi || konsultasi.userId !== userId) {
-    throw ApiError.notFound("Konsultasi tidak ditemukan");
+  const nextDate = new Date(newJadwalSesi);
+  if (Number.isNaN(nextDate.getTime())) {
+    throw ApiError.badRequest("Jadwal sesi baru tidak valid");
   }
 
+  return prisma.$transaction(async (tx) => {
+    const konsultasi = await tx.konsultasi.findUnique({
+      where: { id: Number(consultationId) }
+    });
 
-  return prisma.konsultasi.update({
-    where: { id: Number(consultationId) },
-    data: {
-      jadwalSesi: new Date(newJadwalSesi),
-      status: 'BOOKED' 
+    if (!konsultasi || konsultasi.userId !== userId) {
+      throw ApiError.notFound("Konsultasi tidak ditemukan");
     }
+
+    if (nextDate.getTime() <= Date.now()) {
+      throw ApiError.badRequest("Jadwal baru harus berada di masa mendatang");
+    }
+
+    if (['DONE', 'CANCELLED'].includes(konsultasi.status)) {
+      throw ApiError.badRequest("Konsultasi yang sudah selesai atau dibatalkan tidak dapat dijadwalkan ulang");
+    }
+
+    if (tx.konsultasi.findFirst) {
+      const conflict = await tx.konsultasi.findFirst({
+        where: {
+          id: { not: konsultasi.id },
+          ahliGiziId: konsultasi.ahliGiziId,
+          jadwalSesi: nextDate,
+          status: { in: ['BOOKED', 'CONFIRMED', 'IN_PROGRESS'] }
+        }
+      });
+      if (conflict) {
+        throw ApiError.badRequest("Jadwal baru sudah terisi, silakan pilih waktu lain");
+      }
+    }
+
+    return tx.konsultasi.update({
+      where: { id: Number(consultationId) },
+      data: {
+        jadwalSesi: nextDate,
+        status: konsultasi.status === 'CONFIRMED' ? 'CONFIRMED' : 'BOOKED'
+      }
+    });
   });
 };
 
@@ -278,6 +385,13 @@ const cancel = async (consultationId, userId, reason) => {
     throw ApiError.notFound("Konsultasi tidak ditemukan");
   }
 
+  if (konsultasi.status === 'DONE') {
+    throw ApiError.badRequest("Konsultasi yang sudah selesai tidak dapat dibatalkan");
+  }
+  if (konsultasi.status === 'CANCELLED') {
+    throw ApiError.badRequest("Konsultasi sudah dibatalkan sebelumnya");
+  }
+
   return prisma.konsultasi.update({
     where: { id: Number(consultationId) },
     data: {
@@ -288,7 +402,7 @@ const cancel = async (consultationId, userId, reason) => {
 };
 
 /**
- * Confirm payment — update transaksi to SUCCESS and konsultasi to CONFIRMED
+ * Confirm payment — verifies actual Midtrans transaction status before updating to SUCCESS/CONFIRMED
  */
 const confirmPayment = async (konsultasiId, userId) => {
   const konsultasi = await prisma.konsultasi.findUnique({
@@ -300,13 +414,66 @@ const confirmPayment = async (konsultasiId, userId) => {
     throw ApiError.notFound("Konsultasi tidak ditemukan");
   }
 
-  return prisma.$transaction(async (tx) => {
-    if (konsultasi.transaksiId) {
-      await tx.transaksi.update({
+  if (konsultasi.status === 'CANCELLED' || konsultasi.status === 'DONE') {
+    throw ApiError.badRequest("Status konsultasi tidak dapat dikonfirmasi");
+  }
+
+  // Idempotent return if already paid
+  if (konsultasi.transaksi?.statusBayar === 'SUCCESS') {
+    if (konsultasi.status === 'CONFIRMED') return konsultasi;
+    return prisma.konsultasi.update({
+      where: { id: Number(konsultasiId) },
+      data: { status: 'CONFIRMED' }
+    });
+  }
+
+  if (!konsultasi.transaksiId || !konsultasi.transaksi?.midtransOrderId) {
+    throw ApiError.badRequest("Data transaksi konsultasi tidak ditemukan");
+  }
+
+  if (!coreApi) {
+    throw ApiError.badRequest("Midtrans belum dikonfigurasi di server");
+  }
+
+  let statusResponse;
+  try {
+    statusResponse = await coreApi.transaction.status(konsultasi.transaksi.midtransOrderId);
+  } catch (error) {
+    throw ApiError.badRequest(`Gagal memverifikasi status pembayaran Midtrans: ${error.message}`);
+  }
+
+  const nextStatus = mapMidtransToPaymentStatus(
+    statusResponse?.transaction_status,
+    statusResponse?.fraud_status
+  );
+
+  if (
+    statusResponse?.gross_amount !== undefined &&
+    Math.round(Number(statusResponse.gross_amount)) !== konsultasi.transaksi.totalHarga
+  ) {
+    throw ApiError.badRequest("Nominal transaksi Midtrans tidak sesuai");
+  }
+
+  if (nextStatus !== 'SUCCESS') {
+    if (nextStatus === 'FAILED' || nextStatus === 'EXPIRED') {
+      await prisma.transaksi.update({
         where: { id: konsultasi.transaksiId },
-        data: { statusBayar: 'SUCCESS', paidAt: new Date() }
+        data: { statusBayar: nextStatus }
       });
     }
+    throw ApiError.badRequest(`Pembayaran belum selesai (status: ${statusResponse?.transaction_status || 'unknown'})`);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    await tx.transaksi.update({
+      where: { id: konsultasi.transaksiId },
+      data: {
+        statusBayar: 'SUCCESS',
+        midtransTransactionId: statusResponse.transaction_id || konsultasi.transaksi.midtransTransactionId,
+        paymentType: statusResponse.payment_type || konsultasi.transaksi.paymentType,
+        paidAt: new Date()
+      }
+    });
     return tx.konsultasi.update({
       where: { id: Number(konsultasiId) },
       data: { status: 'CONFIRMED' }
@@ -362,7 +529,7 @@ const getConsultationUserSummary = async (consultationId, userId) => {
 };
 
 /**
- * Create or correct the consultation's follow-up note after the session.
+ * Create or correct follow-up note — called by nutritionist after session.
  */
 const createFollowUp = async (consultationId, userId, body) => {
   const ids = validateInput(consultationAccessSchema, { consultationId, userId });

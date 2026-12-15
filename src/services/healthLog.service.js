@@ -1,5 +1,6 @@
 const prisma = require("../config/database");
 const ApiError = require("../utils/ApiError");
+const rewardService = require("./reward.service");
 
 // ============================================
 // CONSTANTS & MAPPINGS
@@ -46,13 +47,21 @@ const parseDateUTC = (dateStr) => {
 };
 
 /**
- * Return today's date at midnight UTC.
+ * Return today's date in Asia/Jakarta (WIB) at midnight UTC for consistent calendar comparison.
  */
 const todayUTC = () => {
-  const now = new Date();
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-  );
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+  }).formatToParts(new Date());
+
+  const year = Number(parts.find((p) => p.type === 'year').value);
+  const month = Number(parts.find((p) => p.type === 'month').value);
+  const day = Number(parts.find((p) => p.type === 'day').value);
+
+  return new Date(Date.UTC(year, month - 1, day));
 };
 
 /**
@@ -223,6 +232,20 @@ const createOrUpdateLog = async (userId, body) => {
       ...data,
     },
   });
+
+  try {
+    const dateStr = dateUTC.toISOString().slice(0, 10);
+    await rewardService.awardPoints(userId, {
+      jenisAktivitas: 'HEALTH_LOG',
+      poin: 10,
+      deskripsi: `Health Log Asupan Gizi (${data.fase})`,
+      referensiId: `HEALTH_LOG_${userId}_${data.fase}_${dateStr}`,
+    });
+    const currentStreak = await rewardService.calculateUserStreak(userId);
+    await rewardService.checkAndAwardStreakBonus(userId, currentStreak);
+  } catch (err) {
+    console.error('Failed to award points for health log:', err);
+  }
 
   return formatLog(log);
 };
@@ -419,21 +442,33 @@ const getNotifications = async (userId) => {
   if (allBalita.length > 0) {
     const balitaIds = allBalita.map((b) => b.id);
 
-    // Find the latest rekam_pertumbuhan for each balita
-    const latestRecords = await Promise.all(
-      balitaIds.map((balitaId) =>
-        prisma.rekamPertumbuhan.findFirst({
-          where: { balitaId },
-          orderBy: { tanggalCatat: "desc" },
-          select: { tanggalCatat: true },
-        }),
-      ),
-    );
-
-    // Trigger the notification if at least one balita is stale (or has no record)
-    const hasStaleGrowth = latestRecords.some(
-      (record) => record === null || record.tanggalCatat < twentyEightDaysAgo,
-    );
+    // Fetch latest measurement per child in 1 query (avoids N+1)
+    let hasStaleGrowth = false;
+    if (typeof prisma.rekamPertumbuhan.groupBy === "function") {
+      const grouped = await prisma.rekamPertumbuhan.groupBy({
+        by: ["balitaId"],
+        where: { balitaId: { in: balitaIds } },
+        _max: { tanggalCatat: true },
+      });
+      const latestMap = new Map(grouped.map((g) => [g.balitaId, g._max.tanggalCatat]));
+      hasStaleGrowth = balitaIds.some((id) => {
+        const latest = latestMap.get(id);
+        return !latest || latest < twentyEightDaysAgo;
+      });
+    } else {
+      const latestRecords = await Promise.all(
+        balitaIds.map((balitaId) =>
+          prisma.rekamPertumbuhan.findFirst({
+            where: { balitaId },
+            orderBy: { tanggalCatat: "desc" },
+            select: { tanggalCatat: true },
+          }),
+        ),
+      );
+      hasStaleGrowth = latestRecords.some(
+        (record) => record === null || record.tanggalCatat < twentyEightDaysAgo,
+      );
+    }
 
     if (hasStaleGrowth) {
       notifications.push({
@@ -450,10 +485,26 @@ const getNotifications = async (userId) => {
   };
 };
 
+/**
+ * Delete a health log entry owned by the user
+ */
+const deleteLog = async (userId, logId) => {
+  const result = await prisma.logKesehatan.deleteMany({
+    where: { id: logId, userId },
+  });
+
+  if (result.count === 0) {
+    throw ApiError.notFound('Catatan kesehatan tidak ditemukan');
+  }
+
+  return { id: logId };
+};
+
 module.exports = {
   createOrUpdateLog,
   getTodayLog,
   getAllLogs,
+  deleteLog,
   getInsight,
   getNotifications,
 };

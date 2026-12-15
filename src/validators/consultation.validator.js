@@ -14,6 +14,12 @@ const consultationIdSchema = {
   }),
 };
 
+const routeIdSchema = {
+  params: z.object({
+    id: z.string().pipe(positiveIdSchema),
+  }),
+};
+
 const consultationAccessSchema = z
   .object({ consultationId: positiveIdSchema, userId: positiveIdSchema })
   .transform(({ consultationId, userId }) => ({
@@ -43,6 +49,8 @@ const createFollowUpSchema = {
 };
 
 module.exports = {
+  positiveIdSchema,
+  routeIdSchema,
   consultationIdSchema,
   consultationAccessSchema,
   createFollowUpSchema,

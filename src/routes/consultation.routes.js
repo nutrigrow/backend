@@ -4,16 +4,20 @@ const consultationController = require("../controllers/consultation.controller")
 const { authenticate } = require("../middlewares/auth.middleware");
 const { authorize } = require("../middlewares/role.middleware");
 const validate = require("../middlewares/validate.middleware");
-const { consultationIdSchema, createFollowUpSchema } = require("../validators/consultation.validator");
+const {
+  consultationIdSchema,
+  createFollowUpSchema,
+  routeIdSchema,
+} = require("../validators/consultation.validator");
 
 router.use(authenticate);
 
 router.get("/availability/:specialistId", consultationController.getAvailability);
 router.post("/book", consultationController.createBooking);
 router.get("/me", consultationController.getMyConsultations);
-router.patch("/:id/reschedule", consultationController.reschedule);
-router.patch("/:id/cancel", consultationController.cancel);
-router.patch("/:id/confirm-payment", consultationController.confirmPayment);
+router.patch("/:id/reschedule", validate(routeIdSchema), consultationController.reschedule);
+router.patch("/:id/cancel", validate(routeIdSchema), consultationController.cancel);
+router.patch("/:id/confirm-payment", validate(routeIdSchema), consultationController.confirmPayment);
 
 // PPL II: Nutritionist endpoints
 router.get(

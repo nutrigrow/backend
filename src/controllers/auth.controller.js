@@ -105,7 +105,7 @@ const refresh = catchAsync(async (req, res) => {
  * @access  Public
  */
 const logout = catchAsync(async (req, res) => {
-  await authService.logout(req.body.refreshToken);
+  await authService.logout(req.body?.refreshToken);
 
   success(res, { message: "Logout berhasil" });
 });

@@ -113,6 +113,30 @@ const addAddress = async (req, res, next) => {
     }
 };
 
+const updateAddress = async (req, res, next) => {
+    try {
+        const address = await nutrishopService.updateAddress(req.user.id, req.params.id, req.body);
+        res.status(200).json({
+            status: 'success',
+            data: { address }
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const deleteAddress = async (req, res, next) => {
+    try {
+        const result = await nutrishopService.deleteAddress(req.user.id, req.params.id);
+        res.status(200).json({
+            status: 'success',
+            data: result
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 const getAddresses = async (req, res, next) => {
     try {
         const addresses = await nutrishopService.getAddresses(req.user.id);
@@ -227,6 +251,8 @@ module.exports = {
     updateCartItemQuantity,
     deleteCartItem,
     addAddress,
+    updateAddress,
+    deleteAddress,
     getAddresses,
     getOrders,
     getOrderById,

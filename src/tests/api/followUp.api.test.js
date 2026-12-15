@@ -16,8 +16,8 @@ const savedNote = {
   updatedAt: new Date('2026-05-26T03:00:00.000Z'),
 };
 const endpoints = [
-  { method: 'get', path: `${nutritionistPath}/10/user-summary`, service: 'getConsultationUserSummary', token: 'nutritionistToken' },
-  { method: 'post', path: `${nutritionistPath}/10/follow-up`, service: 'createFollowUp', token: 'nutritionistToken' },
+  { method: 'get', path: `${nutritionistPath}/10/user-summary`, service: 'getConsultationUserSummary', token: 'ahliGiziToken' },
+  { method: 'post', path: `${nutritionistPath}/10/follow-up`, service: 'createFollowUp', token: 'ahliGiziToken' },
   { method: 'get', path: `${patientPath}/10/follow-up`, service: 'getUserFollowUp', token: 'userToken' },
 ];
 
@@ -61,7 +61,7 @@ describe('Consultation follow-up API', () => {
     { ...endpoints[0], deniedToken: 'adminToken' },
     { ...endpoints[1], deniedToken: 'userToken' },
     { ...endpoints[1], deniedToken: 'adminToken' },
-    { ...endpoints[2], deniedToken: 'nutritionistToken' },
+    { ...endpoints[2], deniedToken: 'ahliGiziToken' },
     { ...endpoints[2], deniedToken: 'adminToken' },
   ])('denies $deniedToken on $method $path', async (endpoint) => {
     const res = await callEndpoint(ctx, endpoint, ctx[endpoint.deniedToken]);
@@ -75,7 +75,7 @@ describe('Consultation follow-up API', () => {
 
     const res = await ctx.request
       .post(`${nutritionistPath}/10/follow-up`)
-      .set('Authorization', bearer(ctx.nutritionistToken))
+      .set('Authorization', bearer(ctx.ahliGiziToken))
       .send({
         ...validPayload,
         nutrition_status_evaluation: '  Evaluasi ahli gizi  ',
@@ -94,7 +94,7 @@ describe('Consultation follow-up API', () => {
         updated_at: savedNote.updatedAt.toISOString(),
       },
     });
-    expect(ctx.services.consultation.createFollowUp).toHaveBeenCalledWith('10', 12, validPayload);
+    expect(ctx.services.consultation.createFollowUp).toHaveBeenCalledWith('10', 15, validPayload);
   });
 
   it('POST corrections retain the 201 contract and expose the updated timestamp', async () => {
@@ -103,10 +103,10 @@ describe('Consultation follow-up API', () => {
       .mockResolvedValueOnce(savedNote)
       .mockResolvedValueOnce({ ...savedNote, updatedAt });
 
-    const initial = await callEndpoint(ctx, endpoints[1], ctx.nutritionistToken);
+    const initial = await callEndpoint(ctx, endpoints[1], ctx.ahliGiziToken);
     const corrected = await ctx.request
       .post(`${nutritionistPath}/10/follow-up`)
-      .set('Authorization', bearer(ctx.nutritionistToken))
+      .set('Authorization', bearer(ctx.ahliGiziToken))
       .send({ ...validPayload, dietary_recommendations: 'Rekomendasi yang dikoreksi' });
 
     expect(initial.status).toBe(201);
@@ -115,7 +115,7 @@ describe('Consultation follow-up API', () => {
       ...initial.body.data,
       updated_at: updatedAt.toISOString(),
     });
-    expect(ctx.services.consultation.createFollowUp).toHaveBeenLastCalledWith('10', 12, {
+    expect(ctx.services.consultation.createFollowUp).toHaveBeenLastCalledWith('10', 15, {
       ...validPayload,
       dietary_recommendations: 'Rekomendasi yang dikoreksi',
     });
@@ -155,11 +155,11 @@ describe('Consultation follow-up API', () => {
     };
     ctx.services.consultation.getConsultationUserSummary.mockResolvedValue(summary);
 
-    const res = await callEndpoint(ctx, endpoints[0], ctx.nutritionistToken);
+    const res = await callEndpoint(ctx, endpoints[0], ctx.ahliGiziToken);
 
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual(summary);
-    expect(ctx.services.consultation.getConsultationUserSummary).toHaveBeenCalledWith('10', 12);
+    expect(ctx.services.consultation.getConsultationUserSummary).toHaveBeenCalledWith('10', 15);
   });
 
   describe.each(endpoints)('$method $path validation', (endpoint) => {
@@ -205,7 +205,7 @@ describe('Consultation follow-up API', () => {
   ])('rejects invalid %s = %j before the follow-up service call', async (field, value) => {
     const res = await ctx.request
       .post(`${nutritionistPath}/10/follow-up`)
-      .set('Authorization', bearer(ctx.nutritionistToken))
+      .set('Authorization', bearer(ctx.ahliGiziToken))
       .send({ ...validPayload, [field]: value });
 
     expect(res.status).toBe(400);
@@ -218,7 +218,7 @@ describe('Consultation follow-up API', () => {
   it('rejects a missing follow-up body with 400', async () => {
     const res = await ctx.request
       .post(`${nutritionistPath}/10/follow-up`)
-      .set('Authorization', bearer(ctx.nutritionistToken));
+      .set('Authorization', bearer(ctx.ahliGiziToken));
 
     expect(res.status).toBe(400);
     expect(ctx.services.consultation.createFollowUp).not.toHaveBeenCalled();
@@ -231,11 +231,11 @@ describe('Consultation follow-up API', () => {
 
     const res = await ctx.request
       .post(`${nutritionistPath}/10/follow-up`)
-      .set('Authorization', bearer(ctx.nutritionistToken))
+      .set('Authorization', bearer(ctx.ahliGiziToken))
       .send(payload);
 
     expect(res.status).toBe(201);
-    expect(ctx.services.consultation.createFollowUp).toHaveBeenCalledWith('10', 12, payload);
+    expect(ctx.services.consultation.createFollowUp).toHaveBeenCalledWith('10', 15, payload);
   });
 
   it.each([

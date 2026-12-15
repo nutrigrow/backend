@@ -89,6 +89,8 @@ function formatArticle(article) {
  * List articles with optional category filter, search, and pagination
  */
 const getArticles = async ({ kategori, search, page = 1, limit = 9 } = {}) => {
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const safeLimit = Math.min(50, Math.max(1, Number.parseInt(limit, 10) || 9));
   const where = { isPublished: true };
 
   if (kategori && kategori !== 'Semua') {
@@ -103,14 +105,14 @@ const getArticles = async ({ kategori, search, page = 1, limit = 9 } = {}) => {
     ];
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
+  const skip = (safePage - 1) * safeLimit;
 
   const [articles, total] = await Promise.all([
     prisma.artikelEdukasi.findMany({
       where,
       orderBy: { publishedAt: 'desc' },
       skip,
-      take: Number(limit),
+      take: safeLimit,
     }),
     prisma.artikelEdukasi.count({ where }),
   ]);
@@ -118,8 +120,8 @@ const getArticles = async ({ kategori, search, page = 1, limit = 9 } = {}) => {
   return {
     articles: articles.map(formatArticle),
     total,
-    page: Number(page),
-    totalPages: Math.ceil(total / Number(limit)),
+    page: safePage,
+    totalPages: Math.ceil(total / safeLimit),
   };
 };
 
@@ -127,8 +129,13 @@ const getArticles = async ({ kategori, search, page = 1, limit = 9 } = {}) => {
  * Get a single article by ID, including parsed rich-text content
  */
 const getArticleById = async (id) => {
+  const articleId = Number.parseInt(id, 10);
+  if (!Number.isInteger(articleId) || articleId <= 0) {
+    throw ApiError.badRequest('ID artikel tidak valid');
+  }
+
   const article = await prisma.artikelEdukasi.findFirst({
-    where: { id: Number(id), isPublished: true },
+    where: { id: articleId, isPublished: true },
   });
 
   if (!article) throw ApiError.notFound('Artikel tidak ditemukan');
@@ -150,8 +157,13 @@ const getArticleById = async (id) => {
  * Get articles related to the given article (same category, excluding itself)
  */
 const getRelatedArticles = async (id) => {
+  const articleId = Number.parseInt(id, 10);
+  if (!Number.isInteger(articleId) || articleId <= 0) {
+    throw ApiError.badRequest('ID artikel tidak valid');
+  }
+
   const article = await prisma.artikelEdukasi.findUnique({
-    where: { id: Number(id) },
+    where: { id: articleId },
     select: { kategori: true },
   });
 
@@ -161,7 +173,7 @@ const getRelatedArticles = async (id) => {
     where: {
       isPublished: true,
       kategori: article.kategori,
-      id: { not: Number(id) },
+      id: { not: articleId },
     },
     orderBy: { publishedAt: 'desc' },
     take: 6,

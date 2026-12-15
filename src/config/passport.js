@@ -11,13 +11,14 @@ const prisma = require('./database');
  * 3. Google redirects back with profile data
  * 4. We find or create the user in our database
  */
-passport.use(
-    new GoogleStrategy(
-        {
-            clientID: process.env.GOOGLE_CLIENT_ID,
-            clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-            callbackURL: process.env.GOOGLE_CALLBACK_URL,
-        },
+if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+    passport.use(
+        new GoogleStrategy(
+            {
+                clientID: process.env.GOOGLE_CLIENT_ID,
+                clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+                callbackURL: process.env.GOOGLE_CALLBACK_URL,
+            },
         async (accessToken, refreshToken, profile, done) => {
             try {
                 const email = profile.emails?.[0]?.value;
@@ -37,7 +38,7 @@ passport.use(
 
                 if (user) {
                     if (!user.isActive || user.deletedAt) {
-                        return done(null, user);
+                        return done(null, false, { message: 'Akun tidak aktif' });
                     }
 
                     // Link Google account if user registered with email/password before
@@ -71,6 +72,7 @@ passport.use(
         }
     )
 );
+}
 
 // We use JWT (stateless), so no need for serialize/deserialize sessions
 // But Passport requires these to be defined

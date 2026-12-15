@@ -31,17 +31,6 @@ export const testUsers = {
     emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
   },
-  nutritionist: {
-    id: 12,
-    nama: 'Ahli Gizi Test',
-    email: 'nutritionist@example.com',
-    role: 'AHLI_GIZI',
-    avatarUrl: null,
-    isActive: true,
-    deletedAt: null,
-    emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
-    createdAt: new Date('2026-01-01T00:00:00.000Z'),
-  },
   inactive: {
     id: 99,
     nama: 'Inactive Test',
@@ -49,6 +38,17 @@ export const testUsers = {
     role: 'USER',
     avatarUrl: null,
     isActive: false,
+    deletedAt: null,
+    emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  },
+  ahliGizi: {
+    id: 15,
+    nama: 'Dr. Gizi Test',
+    email: 'ahligizi@example.com',
+    role: 'AHLI_GIZI',
+    avatarUrl: null,
+    isActive: true,
     deletedAt: null,
     emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -78,6 +78,8 @@ export const serviceMethodNames = {
     'updateCartItemQuantity',
     'deleteCartItem',
     'addAddress',
+    'updateAddress',
+    'deleteAddress',
     'getAddresses',
     'checkoutCart',
     'checkoutDirect',
@@ -106,6 +108,7 @@ export const serviceMethodNames = {
     'createOrUpdateLog',
     'getTodayLog',
     'getAllLogs',
+    'deleteLog',
     'getInsight',
     'getNotifications',
   ],
@@ -122,6 +125,14 @@ export const serviceMethodNames = {
     'getUserFollowUp',
   ],
   article: ['getArticles', 'getArticleById', 'getRelatedArticles'],
+  reward: [
+    'getRewardSummary',
+    'getCatalog',
+    'getMissionsStatus',
+    'getPointHistory',
+    'redeemReward',
+    'recordArticleRead',
+  ],
   admin: [
     'getDashboard',
     'getUsers',
@@ -197,7 +208,7 @@ export const createApiTestContext = ({ users = {}, services = createServiceMocks
     [testUsers.user.id]: testUsers.user,
     [testUsers.admin.id]: testUsers.admin,
     [testUsers.inactive.id]: testUsers.inactive,
-    [testUsers.nutritionist.id]: testUsers.nutritionist,
+    [testUsers.ahliGizi.id]: testUsers.ahliGizi,
     ...users,
   };
 
@@ -225,6 +236,7 @@ export const createApiTestContext = ({ users = {}, services = createServiceMocks
   mockCjsModule('../../services/consultation.service', services.consultation);
   mockCjsModule('../../services/article.service', services.article);
   mockCjsModule('../../services/admin.service', services.admin);
+  mockCjsModule('../../services/reward.service', services.reward);
 
   const app = require('../../app');
 
@@ -236,6 +248,6 @@ export const createApiTestContext = ({ users = {}, services = createServiceMocks
     userToken: createAccessToken(testUsers.user),
     adminToken: createAccessToken(testUsers.admin),
     inactiveToken: createAccessToken(testUsers.inactive),
-    nutritionistToken: createAccessToken(testUsers.nutritionist),
+    ahliGiziToken: createAccessToken(testUsers.ahliGizi),
   };
 };

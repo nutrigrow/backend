@@ -2,7 +2,6 @@ const catchAsync = require("../utils/catchAsync");
 const { success, created } = require("../utils/responseHelper");
 const consultationService = require("../services/consultation.service");
 
-
 /**
  * @desc    Get availability for a specialist
  * @route   GET /api/consultations/availability/:specialistId
@@ -93,7 +92,7 @@ const confirmPayment = catchAsync(async (req, res) => {
 
 /**
  * @desc    Get consultation user summary (for nutritionist)
- * @route   GET /api/consultations/nutritionist/consultations/:consultationId/user-summary
+ * @route   GET /api/v1/nutritionist/consultations/:consultationId/user-summary
  * @access  Private (AHLI_GIZI only)
  */
 const getConsultationUserSummary = catchAsync(async (req, res) => {
@@ -105,7 +104,7 @@ const getConsultationUserSummary = catchAsync(async (req, res) => {
 });
 
 /**
- * @desc    Create or correct a follow-up note (for assigned nutritionist)
+ * @desc    Create follow-up note (for nutritionist)
  * @route   POST /api/consultations/nutritionist/consultations/:consultationId/follow-up
  * @access  Private (AHLI_GIZI only)
  */
@@ -124,7 +123,7 @@ const createFollowUp = catchAsync(async (req, res) => {
 
 /**
  * @desc    Get follow-up result (for user/pasien)
- * @route   GET /api/consultations/user/consultations/:consultationId/follow-up
+ * @route   GET /api/v1/user/consultations/:consultationId/follow-up
  * @access  Private (USER only)
  */
 const getUserFollowUp = catchAsync(async (req, res) => {

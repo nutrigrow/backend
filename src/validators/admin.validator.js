@@ -19,6 +19,37 @@ const optionalNumber = z.preprocess((value) => {
   return Number(value);
 }, z.number().optional());
 
+const isSafeMediaUrl = (val) => {
+  if (!val || val === "") return true;
+  if (val.startsWith("/") && !val.startsWith("//")) return true;
+  try {
+    const parsed = new URL(val);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const isSafeHttpUrl = (val) => {
+  if (!val || val === "") return true;
+  try {
+    const parsed = new URL(val);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const safeMediaUrl = z
+  .string()
+  .refine(isSafeMediaUrl, "URL gambar tidak valid")
+  .optional();
+
+const safeHttpUrl = z
+  .string()
+  .refine(isSafeHttpUrl, "URL harus diawali http:// atau https://")
+  .optional();
+
 const paginationQuery = z.object({
   page: z.string().optional(),
   limit: z.string().optional(),
@@ -62,7 +93,7 @@ const createProductSchema = {
     kategori: z.enum(["MPASI", "SUPLEMEN", "ALAT", "PAKET"]),
     harga: optionalNumber,
     stok: optionalNumber,
-    gambarUrl: z.string().optional(),
+    gambarUrl: safeMediaUrl,
     isActive: optionalBoolean,
   }),
 };
@@ -86,7 +117,7 @@ const createNutritionistSchema = {
     nama: z.string().min(1, "Nama harus diisi").trim(),
     email: z.string().email("Format email tidak valid").toLowerCase().trim(),
     password: z.string().min(8).optional(),
-    avatarUrl: z.string().optional(),
+    avatarUrl: safeMediaUrl,
     gelar: z.string().optional(),
     sertifikasi: z.string().optional(),
     spesialisasi: z.string().optional(),
@@ -99,7 +130,7 @@ const createNutritionistSchema = {
     jadwal: z.any().optional(),
     biayaVideoCall: optionalNumber,
     biayaChat: optionalNumber,
-    fotoUrl: z.string().optional(),
+    fotoUrl: safeMediaUrl,
     bio: z.string().optional(),
     isAvailable: optionalBoolean,
     isActive: optionalBoolean,
@@ -127,7 +158,7 @@ const createArticleSchema = {
     konten: z.string().optional(),
     content: z.string().optional(),
     kategori: z.enum(["STUNTING", "GIZI", "MPASI", "KEHAMILAN", "MENYUSUI"]),
-    gambarUrl: z.string().optional(),
+    gambarUrl: safeMediaUrl,
     penulis: z.string().optional(),
     status: z.enum(["PUBLISHED", "DRAFT"]).optional(),
     isPublished: optionalBoolean,
@@ -178,7 +209,7 @@ const updateConsultationSchema = {
     metode: z.enum(["VIDEO_CALL", "CHAT"]).optional(),
     jadwalSesi: z.string().optional(),
     catatanKonsultasi: z.string().optional(),
-    linkMeeting: z.string().optional(),
+    linkMeeting: safeHttpUrl,
   }),
 };
 

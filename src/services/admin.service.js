@@ -6,6 +6,7 @@ const {
   compressAndSaveArticleImage,
 } = require("../utils/imageCompressor");
 const { BCRYPT_SALT_ROUNDS } = require("../utils/constants");
+const rewardService = require("./reward.service");
 
 const STATUS_BAYAR_VALUES = new Set([
   "PENDING",
@@ -1048,18 +1049,55 @@ const updateShopOrderStatus = async (id, body = {}) => {
     throw ApiError.badRequest("Status bayar tidak valid");
   }
 
-  const existing = await prisma.transaksi.findFirst({
-    where: { id: orderId, jenisTransaksi: "SHOP" },
-    include: SHOP_ORDER_INCLUDE,
-  });
-
-  if (!existing) throw ApiError.notFound("Transaksi tidak ditemukan");
-
-  const shouldRestoreStock =
-    existing.statusBayar === "PENDING" &&
-    ["FAILED", "EXPIRED", "REFUND"].includes(nextStatus);
-
   const updated = await prisma.$transaction(async (tx) => {
+    const existing = await tx.transaksi.findFirst({
+      where: { id: orderId, jenisTransaksi: "SHOP" },
+      include: SHOP_ORDER_INCLUDE,
+    });
+
+    if (!existing) throw ApiError.notFound("Transaksi tidak ditemukan");
+
+    const isTerminal = ["FAILED", "EXPIRED", "REFUND"].includes(existing.statusBayar);
+    if (existing.statusBayar === "SUCCESS" && nextStatus === "PENDING") {
+      throw ApiError.badRequest("Transaksi yang sudah berhasil tidak dapat dikembalikan ke PENDING");
+    }
+    if (isTerminal && nextStatus !== existing.statusBayar) {
+      throw ApiError.badRequest(`Status transaksi ${existing.statusBayar} tidak dapat diubah ke ${nextStatus}`);
+    }
+
+    const shouldRestoreStock =
+      existing.statusBayar === "PENDING" &&
+      ["FAILED", "EXPIRED", "REFUND"].includes(nextStatus);
+
+    if (typeof tx.transaksi.updateMany === "function") {
+      const claim = await tx.transaksi.updateMany({
+        where: {
+          id: orderId,
+          jenisTransaksi: "SHOP",
+          statusBayar: existing.statusBayar,
+        },
+        data: {
+          statusBayar: nextStatus,
+          paidAt: nextStatus === "SUCCESS" ? existing.paidAt || new Date() : existing.paidAt,
+        },
+      });
+      if (claim.count === 0) {
+        throw ApiError.conflict("Status transaksi baru saja berubah, silakan muat ulang");
+      }
+      if (shouldRestoreStock) {
+        for (const item of existing.detailTransaksi) {
+          await tx.produkNutrishop.update({
+            where: { id: item.produkId },
+            data: { stok: { increment: item.kuantitas } },
+          });
+        }
+      }
+      return tx.transaksi.findUnique({
+        where: { id: orderId },
+        include: SHOP_ORDER_INCLUDE,
+      });
+    }
+
     if (shouldRestoreStock) {
       for (const item of existing.detailTransaksi) {
         await tx.produkNutrishop.update({
@@ -1150,6 +1188,40 @@ const getConsultations = async (query = {}) => {
 };
 
 const getConsultationStats = async () => {
+  if (typeof prisma.konsultasi.groupBy === "function") {
+    const [grouped, revenue] = await Promise.all([
+      prisma.konsultasi.groupBy({
+        by: ["status"],
+        _count: { _all: true },
+      }),
+      prisma.transaksi.aggregate({
+        where: {
+          jenisTransaksi: "TELE_NUTRITIONIST",
+          statusBayar: "SUCCESS",
+        },
+        _sum: { totalHarga: true },
+      }),
+    ]);
+
+    const counts = {};
+    let total = 0;
+    for (const row of grouped) {
+      const c = row._count?._all || 0;
+      counts[row.status] = c;
+      total += c;
+    }
+
+    return {
+      total,
+      booked: counts.BOOKED || 0,
+      confirmed: counts.CONFIRMED || 0,
+      inProgress: counts.IN_PROGRESS || 0,
+      done: counts.DONE || 0,
+      cancelled: counts.CANCELLED || 0,
+      revenue: revenue._sum.totalHarga || 0,
+    };
+  }
+
   const [total, booked, confirmed, inProgress, done, cancelled, revenue] =
     await Promise.all([
       prisma.konsultasi.count(),
@@ -1240,6 +1312,19 @@ const updateConsultation = async (id, body = {}) => {
     data,
     include: CONSULTATION_INCLUDE,
   });
+
+  if (updated.status === 'DONE' && existing.status !== 'DONE') {
+    try {
+      await rewardService.awardPoints(updated.userId, {
+        jenisAktivitas: 'KONSULTASI_SELESAI',
+        poin: 50,
+        deskripsi: 'Sesi Tele-Nutrition Selesai',
+        referensiId: `CONSULTATION_DONE_${updated.id}`,
+      });
+    } catch (err) {
+      console.error('Failed to award points for completed consultation:', err);
+    }
+  }
 
   return serializeConsultation(updated);
 };

@@ -40,11 +40,15 @@ const readNumber = (value, field, allowZero = false) => {
  */
 const predictStunting = async (data) => {
   try {
-    if (!data || !['LAKI_LAKI', 'PEREMPUAN'].includes(data.jenisKelamin)) {
-      throw new Error('jenisKelamin tidak valid');
+    if (!['LAKI_LAKI', 'PEREMPUAN'].includes(data?.jenisKelamin)) {
+      throw new Error('jenisKelamin harus LAKI_LAKI atau PEREMPUAN');
     }
-    const momHeightFallbackUsed = data.tinggiBadanIbu == null ||
+
+    const momHeightFallbackUsed =
+      data.tinggiBadanIbu === undefined ||
+      data.tinggiBadanIbu === null ||
       (typeof data.tinggiBadanIbu === 'string' && data.tinggiBadanIbu.trim() === '');
+
     const features = [
       readNumber(data.umurBulan, 'umurBulan', true),
       data.jenisKelamin === 'LAKI_LAKI' ? 0 : 1,
@@ -52,23 +56,30 @@ const predictStunting = async (data) => {
       readNumber(data.beratBadan, 'beratBadan'),
       momHeightFallbackUsed ? FALLBACK_MOM_HEIGHT : readNumber(data.tinggiBadanIbu, 'tinggiBadanIbu'),
     ];
+
     const scaledFeatures = scaler.transform(features);
-    if (scaledFeatures.length !== 5 || !Array.from(scaledFeatures).every(Number.isFinite)) {
+    if (!Array.from(scaledFeatures).every(Number.isFinite)) {
       throw new Error('Hasil normalisasi fitur tidak valid');
     }
 
     const sess = await getSession();
-    const results = await sess.run({
-      float_input: new ort.Tensor('float32', scaledFeatures, [1, 5]),
-    });
-    const labels = results?.label?.data;
+    const feeds = { float_input: new ort.Tensor('float32', scaledFeatures, [1, 5]) };
+    const results = await sess.run(feeds);
+
+    const rawPrediction = results?.label?.data?.[0];
+    const prediction =
+      typeof rawPrediction === 'number' || typeof rawPrediction === 'bigint'
+        ? Number(rawPrediction)
+        : NaN;
     const probabilities = results?.probabilities?.data;
-    const prediction = Number(labels?.[0]);
-    const probNormal = probabilities?.[0];
-    const probStunting = probabilities?.[1];
+    const rawNormal = probabilities?.[0];
+    const rawStunting = probabilities?.[1];
+    const probNormal = typeof rawNormal === 'number' ? rawNormal : NaN;
+    const probStunting = typeof rawStunting === 'number' ? rawStunting : NaN;
+
     if (
-      labels?.length !== 1 || !['number', 'bigint'].includes(typeof labels?.[0]) ||
-      ![0, 1].includes(prediction) || probabilities?.length !== 2 ||
+      ![0, 1].includes(prediction) ||
+      probabilities?.length !== 2 ||
       ![probNormal, probStunting].every((p) => Number.isFinite(p) && p >= 0 && p <= 1) ||
       Math.abs(probNormal + probStunting - 1) > 1e-5
     ) {

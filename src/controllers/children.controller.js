@@ -1,6 +1,15 @@
 const catchAsync = require('../utils/catchAsync');
+const ApiError = require('../utils/ApiError');
 const { success, created } = require('../utils/responseHelper');
 const childrenService = require('../services/children.service');
+
+const parsePositiveId = (value, field = 'id') => {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num <= 0 || num > 2147483647) {
+    throw ApiError.badRequest(`${field} tidak valid`);
+  }
+  return num;
+};
 
 // ============================================
 // A. CHILD PROFILE MANAGEMENT
@@ -29,7 +38,7 @@ const createChild = catchAsync(async (req, res) => {
  * @route GET /api/children/:id
  */
 const getChildById = catchAsync(async (req, res) => {
-  const data = await childrenService.getChildById(parseInt(req.params.id), req.user.id);
+  const data = await childrenService.getChildById(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: 'Berhasil mengambil profil anak', data });
 });
 
@@ -38,7 +47,7 @@ const getChildById = catchAsync(async (req, res) => {
  * @route PUT /api/children/:id
  */
 const updateChild = catchAsync(async (req, res) => {
-  const data = await childrenService.updateChild(parseInt(req.params.id), req.user.id, req.body);
+  const data = await childrenService.updateChild(parsePositiveId(req.params.id), req.user.id, req.body);
   success(res, { message: 'Profil anak berhasil diperbarui', data });
 });
 
@@ -51,7 +60,7 @@ const updateChild = catchAsync(async (req, res) => {
  * @route GET /api/children/:id/name
  */
 const getChildName = catchAsync(async (req, res) => {
-  const data = await childrenService.getChildName(parseInt(req.params.id), req.user.id);
+  const data = await childrenService.getChildName(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: 'Berhasil mengambil nama anak', data });
 });
 
@@ -60,7 +69,7 @@ const getChildName = catchAsync(async (req, res) => {
  * @route POST /api/children/:id/growth
  */
 const createGrowthRecord = catchAsync(async (req, res) => {
-  const data = await childrenService.createGrowthRecord(parseInt(req.params.id), req.user.id, req.body);
+  const data = await childrenService.createGrowthRecord(parsePositiveId(req.params.id), req.user.id, req.body);
   created(res, { message: 'Data pertumbuhan berhasil disimpan', data });
 });
 
@@ -73,7 +82,7 @@ const createGrowthRecord = catchAsync(async (req, res) => {
  * @route GET /api/children/:id/growth/latest
  */
 const getLatestGrowth = catchAsync(async (req, res) => {
-  const result = await childrenService.getLatestGrowth(parseInt(req.params.id), req.user.id);
+  const result = await childrenService.getLatestGrowth(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: result.message, data: result.data });
 });
 
@@ -86,7 +95,7 @@ const getLatestGrowth = catchAsync(async (req, res) => {
  * @route GET /api/children/:id/growth/bmi-chart
  */
 const getBmiChart = catchAsync(async (req, res) => {
-  const data = await childrenService.getBmiChart(parseInt(req.params.id), req.user.id);
+  const data = await childrenService.getBmiChart(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: 'Berhasil mengambil data BMI chart', data });
 });
 
@@ -99,7 +108,7 @@ const getBmiChart = catchAsync(async (req, res) => {
  * @route GET /api/children/:id/growth/percentile
  */
 const getPercentile = catchAsync(async (req, res) => {
-  const data = await childrenService.getPercentile(parseInt(req.params.id), req.user.id);
+  const data = await childrenService.getPercentile(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: 'Berhasil mengambil data persentil pertumbuhan', data });
 });
 
@@ -108,7 +117,7 @@ const getPercentile = catchAsync(async (req, res) => {
  * @route PUT /api/children/growth/:recordId
  */
 const updateGrowthRecord = catchAsync(async (req, res) => {
-  const data = await childrenService.updateGrowthRecord(parseInt(req.params.recordId), req.user.id, req.body);
+  const data = await childrenService.updateGrowthRecord(parsePositiveId(req.params.recordId, 'recordId'), req.user.id, req.body);
   success(res, { message: 'Data pertumbuhan berhasil diperbarui', data });
 });
 
@@ -117,7 +126,7 @@ const updateGrowthRecord = catchAsync(async (req, res) => {
  * @route DELETE /api/children/growth/:recordId
  */
 const deleteGrowthRecord = catchAsync(async (req, res) => {
-  await childrenService.deleteGrowthRecord(parseInt(req.params.recordId), req.user.id);
+  await childrenService.deleteGrowthRecord(parsePositiveId(req.params.recordId, 'recordId'), req.user.id);
   success(res, { message: 'Data pertumbuhan berhasil dihapus' });
 });
 
@@ -126,7 +135,7 @@ const deleteGrowthRecord = catchAsync(async (req, res) => {
  * @route DELETE /api/children/:id
  */
 const deleteChild = catchAsync(async (req, res) => {
-  await childrenService.deleteChild(parseInt(req.params.id), req.user.id);
+  await childrenService.deleteChild(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: 'Profil anak berhasil dihapus' });
 });
 
@@ -135,7 +144,7 @@ const deleteChild = catchAsync(async (req, res) => {
  * @route GET /api/children/:id/growth/summary
  */
 const getGrowthSummary = catchAsync(async (req, res) => {
-  const data = await childrenService.getGrowthSummary(parseInt(req.params.id), req.user.id);
+  const data = await childrenService.getGrowthSummary(parsePositiveId(req.params.id), req.user.id);
   success(res, { message: 'Berhasil mengambil ringkasan pertumbuhan', data });
 });
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -63,8 +63,9 @@ const specialist = {
 };
 
 const loadService = () => {
-  process.env.MIDTRANS_SERVER_KEY = 'SB-Mid-server-test';
-  process.env.MIDTRANS_CLIENT_KEY = 'SB-Mid-client-test';
+  vi.stubEnv('MIDTRANS_SERVER_KEY', 'test-server');
+  vi.stubEnv('MIDTRANS_CLIENT_KEY', 'test-client');
+  vi.stubEnv('MIDTRANS_IS_PRODUCTION', 'false');
 
   const databasePath = require.resolve('../../config/database');
   const servicePath = require.resolve('../../services/consultation.service');
@@ -98,6 +99,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
   loadService();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('consultationService.getAvailability', () => {

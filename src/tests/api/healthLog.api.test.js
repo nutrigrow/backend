@@ -50,6 +50,27 @@ describe('Health Log API', () => {
     expect(ctx.services.healthLog.createOrUpdateLog).not.toHaveBeenCalled();
   });
 
+  it('menolak tanggal kalender yang tidak valid', async () => {
+  ctx.services.healthLog.createOrUpdateLog.mockResolvedValue({
+    id: 1,
+    ...validTeenPayload,
+  });
+
+  const res = await ctx.request
+    .post('/api/health-logs')
+    .set('Authorization', bearer(ctx.userToken))
+    .send({
+      ...validTeenPayload,
+      date: '2026-02-30',
+    });
+
+  expect(res.status).toBe(400);
+
+  expect(
+    ctx.services.healthLog.createOrUpdateLog
+  ).not.toHaveBeenCalled();
+  });
+
   it('API-P0-013 POST /api/health-logs rejects future date from service', async () => {
     ctx.services.healthLog.createOrUpdateLog.mockRejectedValue(
       ApiError.badRequest('Tanggal catatan kesehatan tidak boleh di masa depan'),

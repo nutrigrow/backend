@@ -170,7 +170,9 @@ const isFutureDateWIB = (dateInput) => {
 
 const assertOwnership = async (balitaId, userId) => {
   const balita = await prisma.balita.findUnique({ where: { id: balitaId } });
-  if (!balita) throw ApiError.notFound("Data anak tidak ditemukan");
+  if (!balita || balita.deletedAt != null) {
+    throw ApiError.notFound("Data anak tidak ditemukan");
+  }
   if (balita.userId !== userId)
     throw ApiError.forbidden("Akses tidak diizinkan");
   return balita;
@@ -249,7 +251,7 @@ const mapRiskToColor = (riskLevel) => {
 
 const getAllChildren = async (userId) => {
   return prisma.balita.findMany({
-    where: { userId },
+    where: { userId, deletedAt: null },
     select: {
       id: true,
       namaDepan: true,
@@ -288,11 +290,10 @@ const createChild = async (userId, body) => {
 };
 
 const getChildById = async (balitaId, userId) => {
-  const balita = await prisma.balita.findUnique({
-    where: { id: balitaId },
+  const balita = await prisma.balita.findFirst({
+    where: { id: balitaId, userId, deletedAt: null },
     select: {
       id: true,
-      userId: true,
       namaDepan: true,
       namaAkhir: true,
       tanggalLahir: true,
@@ -302,12 +303,11 @@ const getChildById = async (balitaId, userId) => {
     },
   });
 
-  if (!balita || balita.userId !== userId) {
+  if (!balita) {
     throw ApiError.notFound("Data anak tidak ditemukan");
   }
 
-  const { userId: _uid, ...result } = balita;
-  return result;
+  return balita;
 };
 
 const updateChild = async (balitaId, userId, body) => {
@@ -339,8 +339,28 @@ const updateChild = async (balitaId, userId, body) => {
 
 const deleteChild = async (balitaId, userId) => {
   await assertOwnership(balitaId, userId);
-  return prisma.balita.delete({
-    where: { id: balitaId }
+  return prisma.balita.update({
+    where: { id: balitaId },
+    data: { deletedAt: new Date() },
+  });
+};
+
+const restoreChild = async (balitaId, userId) => {
+  const balita = await prisma.balita.findUnique({ where: { id: balitaId } });
+
+  if (!balita) {
+    throw ApiError.notFound("Data anak tidak ditemukan");
+  }
+  if (balita.userId !== userId) {
+    throw ApiError.forbidden("Akses tidak diizinkan");
+  }
+  if (balita.deletedAt == null) {
+    throw ApiError.conflict("Data anak tidak sedang terhapus");
+  }
+
+  return prisma.balita.update({
+    where: { id: balitaId },
+    data: { deletedAt: null },
   });
 };
 
@@ -771,6 +791,7 @@ module.exports = {
   updateGrowthRecord,
   deleteGrowthRecord,
   deleteChild,
+  restoreChild,
   getLatestGrowth,
   getBmiChart,
   getPercentile,

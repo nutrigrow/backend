@@ -40,6 +40,7 @@ model Balita {
   userId           Int                @map("user_id")
   tanggalLahir     DateTime           @map("tanggal_lahir") @db.Date
   jenisKelamin     JenisKelamin       @map("jenis_kelamin")
+  deletedAt        DateTime?          @map("deleted_at")
   createdAt        DateTime           @default(now()) @map("created_at")
   updatedAt        DateTime           @updatedAt @map("updated_at")
   namaAkhir        String?            @map("nama_akhir")

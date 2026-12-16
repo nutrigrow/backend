@@ -14,6 +14,7 @@ router.post('/', childrenController.createChild);
 router.get('/:id', childrenController.getChildById);
 router.put('/:id', childrenController.updateChild);
 router.delete('/:id', childrenController.deleteChild);
+router.patch('/:id/restore', childrenController.restoreChild);
 
 // ============================================
 // B. Growth Tracker Input

@@ -140,6 +140,15 @@ const deleteChild = catchAsync(async (req, res) => {
 });
 
 /**
+ * @desc  Restore a soft-deleted child profile
+ * @route PATCH /api/children/:id/restore
+ */
+const restoreChild = catchAsync(async (req, res) => {
+  const data = await childrenService.restoreChild(parsePositiveId(req.params.id), req.user.id);
+  success(res, { message: 'Profil anak berhasil dipulihkan', data });
+});
+
+/**
  * @desc  Get growth summary with keyword warnings (Info Lebih Lanjut module)
  * @route GET /api/children/:id/growth/summary
  */
@@ -154,6 +163,7 @@ module.exports = {
   getChildById,
   updateChild,
   deleteChild,
+  restoreChild,
   getChildName,
   createGrowthRecord,
   updateGrowthRecord,

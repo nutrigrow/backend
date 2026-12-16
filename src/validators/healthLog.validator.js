@@ -9,7 +9,14 @@ const createOrUpdateLogSchema = {
           /^\d{4}-\d{2}-\d{2}$/,
           "Format tanggal tidak valid. Gunakan format YYYY-MM-DD",
         )
-        .refine((val) => !isNaN(Date.parse(val)), {
+        .refine((val) => {
+          const date = new Date(val);
+
+          return (
+            !Number.isNaN(date.getTime()) &&
+            date.toISOString().slice(0, 10) === val
+          );
+        }, {
           message: "Tanggal tidak valid",
         }),
 
